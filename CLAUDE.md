@@ -159,6 +159,12 @@ Whether a position gets a second flip is fixed at deploy. Without `flipAtRangeBo
 
 ---
 
+## Screening on the 5m Timeframe
+
+The pool discovery API resets its `5m` counters on every 5-minute clock mark. Scheduled and management-triggered screenings go through `scheduleScreening()` (index.js), which delays them to 3:30–4:25 into the bucket (`screen-window.js`, test with `npm run test:window`). Manual screenings run immediately.
+
+---
+
 ## Running Without an LLM
 
 `llmEnabled: false` replaces only the screening decision: `deployByScore()` (index.js) ranks candidates by `degenScore`, requires `noLlmMinScore` (default 50) plus `getLoneCandidateSkipReason()`, always rejects rugpull/PVP flags and missing audit data, and deploys through the same executor safety checks. It tries the next candidate only when a safety check blocked the deploy, never after a failed transaction. `agentLoop()` returns immediately and position notes are ignored, so noted positions follow the normal close rules. Selection logic is in `score-picker.js`; test with `npm run test:score`.

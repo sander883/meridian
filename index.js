@@ -29,6 +29,7 @@ import { generateBriefing } from "./briefing.js";
 import { getLastBriefingDate, setLastBriefingDate, getTrackedPosition, getTrackedPositions, setPositionInstruction, updatePnlAndCheckExits, confirmPeak, registerExitSignal, updateFlip } from "./state.js";
 import { shouldFlip, bounceTouch, hasFlipLeft, flipHoldActive } from "./flip.js";
 import { fetchChartIndicatorsForMint } from "./tools/chart-indicators.js";
+import { screeningDelayMs } from "./screen-window.js";
 import { rankByScore, deployFirstAllowed } from "./score-picker.js";
 import { getActiveStrategy } from "./strategy-library.js";
 import { recordPositionSnapshot, recallForPool, addPoolNote } from "./pool-memory.js";
@@ -95,6 +96,7 @@ function buildPrompt() {
 let _cronTasks = [];
 let _managementBusy = false; // prevents overlapping management cycles
 let _screeningBusy = false;  // prevents overlapping screening cycles
+let _pendingScreening = null; // timer of an automatic screening waiting for 5m data to fill
 let _screeningLastTriggered = 0; // epoch ms — prevents management from spamming screening
 // Exit/peak confirmation is now done by consecutive-tick counting in state.js
 // (registerExitSignal / confirmPeak), driven by the 3s RPC poller — no setTimeout rechecks.
@@ -153,6 +155,8 @@ function stopCronJobs() {
   if (_cronTasks._pnlPollInterval) clearInterval(_cronTasks._pnlPollInterval);
   if (_cronTasks._opportunityPollInterval) clearInterval(_cronTasks._opportunityPollInterval);
   _cronTasks = [];
+  clearTimeout(_pendingScreening);
+  _pendingScreening = null;
 }
 
 /**
@@ -339,7 +343,7 @@ export async function runManagementCycle({ silent = false } = {}) {
     if (positions.length === 0) {
       log("cron", "No open positions — triggering screening cycle");
       mgmtReport = "No open positions. Triggering screening cycle.";
-      runScreeningCycle().catch((e) => log("cron_error", `Triggered screening failed: ${e.message}`));
+      scheduleScreening();
       return mgmtReport;
     }
 
@@ -441,7 +445,7 @@ export async function runManagementCycle({ silent = false } = {}) {
     const afterCount = afterPositions?.positions?.length ?? 0;
     if (afterCount < config.risk.maxPositions && Date.now() - _screeningLastTriggered > screeningCooldownMs) {
       log("cron", `Post-management: ${afterCount}/${config.risk.maxPositions} positions — triggering screening`);
-      runScreeningCycle().catch((e) => log("cron_error", `Triggered screening failed: ${e.message}`));
+      scheduleScreening();
     }
   } catch (error) {
     log("cron_error", `Management cycle failed: ${error.message}`);
@@ -461,6 +465,17 @@ export async function runManagementCycle({ silent = false } = {}) {
     }
   }
   return mgmtReport;
+}
+
+/** Automatic screening: waits until the 5m volume counters are meaningful, one at a time. */
+function scheduleScreening() {
+  if (_pendingScreening) return;
+  const delay = screeningDelayMs({ timeframe: config.screening.timeframe, source: config.screening.source });
+  if (delay > 0) log("cron", `Screening in ${Math.round(delay / 1000)}s — waiting for 5m volume data to fill`);
+  _pendingScreening = setTimeout(() => {
+    _pendingScreening = null;
+    runScreeningCycle().catch((e) => log("cron_error", `Scheduled screening failed: ${e.message}`));
+  }, delay);
 }
 
 export async function runScreeningCycle({ silent = false } = {}) {
@@ -834,7 +849,7 @@ export function startCronJobs() {
     await runManagementCycle();
   });
 
-  const screenTask = cron.schedule(`*/${Math.max(1, config.schedule.screeningIntervalMin)} * * * *`, runScreeningCycle);
+  const screenTask = cron.schedule(`*/${Math.max(1, config.schedule.screeningIntervalMin)} * * * *`, scheduleScreening);
 
   const healthTask = cron.schedule(`0 * * * *`, async () => {
     if (!config.llm.enabled) return; // the report is LLM-written
