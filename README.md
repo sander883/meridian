@@ -153,6 +153,7 @@ All fields are optional — defaults shown. Edit `user-config.json`.
 | `generalModel` | `openrouter/healer-alpha` | LLM model for REPL chat and `/learn` |
 | `minFeeActiveTvlRatio` | `0.05` | Minimum fee/active-TVL ratio (5%) |
 | `minTvl` | `10000` | Minimum pool TVL in USD |
+| `minActiveTvl` | `0` | Minimum in-range (active) TVL in USD, `0` = off |
 | `maxTvl` | `150000` | Maximum pool TVL in USD |
 | `minOrganic` | `65` | Minimum organic score (0–100) |
 | `minHolders` | `500` | Minimum token holder count |

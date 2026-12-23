@@ -132,6 +132,14 @@ async function validateDeployPoolThresholds(args) {
     };
   }
 
+  const minActiveTvl = Number(config.screening.minActiveTvl ?? 0);
+  if (minActiveTvl > 0 && !(Number(detail.active_tvl) >= minActiveTvl)) {
+    return {
+      pass: false,
+      reason: `Pool active TVL $${detail.active_tvl ?? "unknown"} is below configured minActiveTvl $${minActiveTvl}.`,
+    };
+  }
+
   const feeActiveTvlRatio = poolDetailFeeActiveTvlRatio(detail);
   const minFeeActiveTvlRatio = numberOrNull(config.screening.minFeeActiveTvlRatio);
   if (
@@ -301,6 +309,7 @@ const toolMap = {
       minFeeActiveTvlRatio: ["screening", "minFeeActiveTvlRatio"],
       excludeHighSupplyConcentration: ["screening", "excludeHighSupplyConcentration"],
       minTvl: ["screening", "minTvl"],
+      minActiveTvl: ["screening", "minActiveTvl"],
       maxTvl: ["screening", "maxTvl"],
       minVolume: ["screening", "minVolume"],
       minOrganic: ["screening", "minOrganic"],

@@ -269,6 +269,7 @@ const FIELD_SECTIONS = [
       { key: "category", label: "Discovery category", type: "string" },
       { key: "excludeHighSupplyConcentration", label: "Exclude high supply concentration? (true/false)", type: "boolean" },
       { key: "minTvl", label: "Min TVL", type: "number", min: 0 },
+      { key: "minActiveTvl", label: "Min active (in-range) TVL, 0 = off", type: "number", min: 0 },
       { key: "maxTvl", label: "Max TVL", type: "number", min: 0 },
       { key: "minVolume", label: "Min volume", type: "number", min: 0 },
       { key: "minOrganic", label: "Min base organic score", type: "number", min: 0, max: 100 },

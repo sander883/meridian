@@ -162,6 +162,10 @@ function getRawPoolScreeningRejectReason(pool, s) {
   if (holders == null || holders < s.minHolders) return `holders ${holders ?? "unknown"} below minHolders ${s.minHolders}`;
   if (volume == null || volume < s.minVolume) return `volume ${volume ?? "unknown"} below minVolume ${s.minVolume}`;
   if (tvl == null || tvl < s.minTvl) return `TVL ${tvl ?? "unknown"} below minTvl ${s.minTvl}`;
+  const activeTvl = numeric(pool?.active_tvl);
+  if (s.minActiveTvl > 0 && (activeTvl == null || activeTvl < s.minActiveTvl)) {
+    return `active TVL ${activeTvl ?? "unknown"} below minActiveTvl ${s.minActiveTvl}`;
+  }
   if (s.maxTvl != null && tvl > s.maxTvl) return `TVL ${tvl} above maxTvl ${s.maxTvl}`;
   if (binStep == null || binStep < s.minBinStep) return `bin_step ${binStep ?? "unknown"} below minBinStep ${s.minBinStep}`;
   if (binStep > s.maxBinStep) return `bin_step ${binStep} above maxBinStep ${s.maxBinStep}`;
@@ -645,6 +649,11 @@ export async function getTopCandidates({ limit = 10 } = {}) {
       }
       if (Number.isFinite(maxTvl) && maxTvl > 0 && tvl > maxTvl) {
         pushFilteredReason(filteredOut, p, `TVL $${tvl} above maxTvl $${maxTvl}`);
+        return false;
+      }
+      const minActiveTvl = Number(config.screening.minActiveTvl ?? 0);
+      if (minActiveTvl > 0 && !(Number(p.active_tvl) >= minActiveTvl)) {
+        pushFilteredReason(filteredOut, p, `active TVL $${p.active_tvl ?? "unknown"} below minActiveTvl $${minActiveTvl}`);
         return false;
       }
       const feeActiveTvlRatio = Number(p.fee_active_tvl_ratio);

@@ -27,6 +27,7 @@
   "category": "trending",
   "excludeHighSupplyConcentration": true,
   "minTvl": 10000,
+  "minActiveTvl": 0,
   "maxTvl": 150000,
   "minVolume": 500,
   "minOrganic": 60,
