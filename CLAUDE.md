@@ -185,6 +185,12 @@ Progress bar format: `[████████░░░░░░░░░░░
 
 ---
 
+## Wide-Range Deploys and Empty Positions
+
+Ranges over 69 bins are created empty first, then funded in separate transactions. `addLiquidityWithRetry()` (tools/dlmm.js) retries with fresh pool state, only once the previous transaction can no longer land. If funding still fails, `closeEmptyPosition()` reclaims the rent. `closeLeftoverPositions()` (index.js) runs each management cycle and closes untracked positions that are empty on-chain; it never touches funded ones.
+
+---
+
 ## Race Condition: Double Deploy
 
 `_screeningLastTriggered` in index.js prevents concurrent screener invocations. Management cycle sets this before triggering screener. Also, `deploy_position` safety check uses `force: true` on `getMyPositions()` for a fresh count.

@@ -513,6 +513,92 @@ function getDlmmInstructionDiscriminators(serialized) {
 const poolCache = new Map();
 const poolMetadataCache = new Map();
 
+async function positionHasLiquidity(pool, positionPubKey) {
+  const { positionData } = await pool.getPosition(positionPubKey);
+  return positionData.positionBinData.some((bin) => new BN(bin.positionLiquidity || "0").gtn(0));
+}
+
+const ADD_LIQUIDITY_ATTEMPTS = 3;
+
+/**
+ * Fund an already created wide-range position. Price can move while the position is being
+ * created, so every attempt uses fresh pool state, and a new attempt starts only once the
+ * previous transaction can no longer land (otherwise the deposit could be doubled).
+ */
+async function addLiquidityWithRetry({ pool, positionPubKey, wallet, totalXAmount, totalYAmount, minBinId, maxBinId, strategyType }) {
+  const connection = getConnection();
+  const txHashes = [];
+  let lastError = null;
+  for (let attempt = 1; attempt <= ADD_LIQUIDITY_ATTEMPTS; attempt++) {
+    let pending = null;
+    try {
+      await pool.refetchStates();
+      // SOL-only deposits cannot go into bins above the current price.
+      const topBinId = totalXAmount.isZero() ? Math.min(maxBinId, pool.lbPair.activeId) : maxBinId;
+      if (topBinId <= minBinId) throw new Error(`price left the range (active bin ${pool.lbPair.activeId})`);
+      const addTxs = await pool.addLiquidityByStrategyChunkable({
+        positionPubKey,
+        user: wallet.publicKey,
+        totalXAmount,
+        totalYAmount,
+        strategy: { minBinId, maxBinId: topBinId, strategyType },
+        slippage: 10, // 10%
+      });
+      const addTxArray = Array.isArray(addTxs) ? addTxs : [addTxs];
+      for (let i = 0; i < addTxArray.length; i++) {
+        pending = addTxArray[i];
+        const txHash = await sendAndConfirmTransaction(connection, pending, [wallet]);
+        txHashes.push(txHash);
+        log("deploy", `Add liquidity tx ${i + 1}/${addTxArray.length}: ${txHash}`);
+      }
+      return txHashes;
+    } catch (error) {
+      lastError = error;
+      log("deploy_warn", `Add liquidity attempt ${attempt}/${ADD_LIQUIDITY_ATTEMPTS} failed: ${error.message}`);
+      const rejected = !pending || /simulation failed|custom program error|InstructionError/i.test(error.message);
+      const giveUpAt = Date.now() + 120_000;
+      while (true) {
+        const funded = await positionHasLiquidity(pool, positionPubKey).catch(() => null);
+        if (funded) {
+          log("deploy", "Liquidity is on-chain despite the error — keeping the position");
+          return txHashes;
+        }
+        if (funded === false) {
+          if (rejected) break;
+          const height = await connection.getBlockHeight("confirmed").catch(() => 0);
+          if (height > (pending.lastValidBlockHeight ?? Infinity)) break;
+        }
+        if (Date.now() > giveUpAt) throw new Error(`Add liquidity outcome unknown: ${error.message}`);
+        await new Promise((r) => setTimeout(r, 3000));
+      }
+    }
+  }
+  throw new Error(`Could not add liquidity: ${lastError.message}`);
+}
+
+/**
+ * Close a position account that holds no liquidity and get its rent back. Uses the program's
+ * close-if-empty instruction, so a position with funds is never touched.
+ */
+export async function closeEmptyPosition({ position_address, pool_address }) {
+  if (process.env.DRY_RUN === "true") return { dry_run: true };
+  try {
+    const wallet = getWallet();
+    const pool = await getPool(pool_address);
+    const positionPubKey = new PublicKey(position_address);
+    if (await positionHasLiquidity(pool, positionPubKey)) return { success: false, funded: true, error: "Position holds liquidity" };
+    const tx = await pool.closePositionIfEmpty({ owner: wallet.publicKey, position: { publicKey: positionPubKey } });
+    const txHash = await sendAndConfirmTransaction(getConnection(), tx, [wallet]);
+    _positionsCacheAt = 0;
+    if (await getConnection().getAccountInfo(positionPubKey)) return { success: false, error: "Position is still open" };
+    log("close", `Closed empty position ${position_address}: ${txHash}`);
+    return { success: true, tx: txHash };
+  } catch (error) {
+    log("close_warn", `Could not close empty position ${position_address}: ${error.message}`);
+    return { success: false, error: error.message };
+  }
+}
+
 async function getPool(poolAddress) {
   const key = poolAddress.toString();
   if (!poolCache.has(key)) {
@@ -904,6 +990,7 @@ export async function deployPosition({
   log("deploy", `Amount: ${finalAmountX} X, ${finalAmountY} Y`);
   log("deploy", `Position: ${newPosition.publicKey.toString()}`);
 
+  let emptyPositionCreated = false;
   try {
     const txHashes = [];
 
@@ -926,24 +1013,22 @@ export async function deployPosition({
         const signers = i === 0 ? [wallet, newPosition] : [wallet];
         const txHash = await sendAndConfirmTransaction(getConnection(), createTxArray[i], signers);
         txHashes.push(txHash);
+        emptyPositionCreated = true;
         log("deploy", `Create tx ${i + 1}/${createTxArray.length}: ${txHash}`);
       }
 
       // Phase 2: Add liquidity (may be multiple txs)
-      const addTxs = await pool.addLiquidityByStrategyChunkable({
+      txHashes.push(...await addLiquidityWithRetry({
+        pool,
         positionPubKey: newPosition.publicKey,
-        user: wallet.publicKey,
+        wallet,
         totalXAmount: totalXLamports,
         totalYAmount: totalYLamports,
-        strategy: { minBinId, maxBinId, strategyType },
-        slippage: 10, // 10%
-      });
-      const addTxArray = Array.isArray(addTxs) ? addTxs : [addTxs];
-      for (let i = 0; i < addTxArray.length; i++) {
-        const txHash = await sendAndConfirmTransaction(getConnection(), addTxArray[i], [wallet]);
-        txHashes.push(txHash);
-        log("deploy", `Add liquidity tx ${i + 1}/${addTxArray.length}: ${txHash}`);
-      }
+        minBinId,
+        maxBinId,
+        strategyType,
+      }));
+      emptyPositionCreated = false;
     } else {
       // ── Standard Path (≤69 bins) ─────────────────────────────────
       const tx = await pool.initializePositionAndAddLiquidityByStrategy({
@@ -1033,6 +1118,11 @@ export async function deployPosition({
     };
   } catch (error) {
     log("deploy_error", error.message);
+    if (emptyPositionCreated) {
+      const cleanup = await closeEmptyPosition({ position_address: newPosition.publicKey.toString(), pool_address });
+      const note = cleanup.success ? "empty position closed" : `empty position ${newPosition.publicKey.toString()} is still open`;
+      return { success: false, error: `${error.message} (${note})` };
+    }
     return { success: false, error: error.message };
   }
 }

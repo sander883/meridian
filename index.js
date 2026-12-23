@@ -5,7 +5,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { agentLoop } from "./agent.js";
 import { log } from "./logger.js";
-import { getMyPositions, closePosition, getActiveBin, flipPosition } from "./tools/dlmm.js";
+import { getMyPositions, closePosition, getActiveBin, flipPosition, closeEmptyPosition } from "./tools/dlmm.js";
 import { getWalletBalances } from "./tools/wallet.js";
 import { getTopCandidates, degenScore } from "./tools/screening.js";
 import { formatGmgnCandidateForPrompt } from "./tools/gmgn.js";
@@ -323,6 +323,24 @@ async function runDueFlips(due) {
   return flipped;
 }
 
+/**
+ * Close leftovers of a deploy that created the position but never funded it. They hold a
+ * position slot and rent. Only untracked positions that are empty on-chain are closed.
+ * Returns the positions that remain.
+ */
+async function closeLeftoverPositions(positions) {
+  if (_screeningBusy) return positions; // a deploy may be about to fund its new position
+  const closed = new Set();
+  for (const p of positions) {
+    if (getTrackedPosition(p.position) || p.total_value_usd > 0 || !(p.age_minutes >= 10)) continue;
+    const res = await closeEmptyPosition({ position_address: p.position, pool_address: p.pool });
+    if (!res.success) continue;
+    closed.add(p.position);
+    sendMessage(`🧹 Closed an empty position left by a failed deploy\nPool: ${p.pool}\nTx: ${res.tx}`).catch(() => {});
+  }
+  return positions.filter((p) => !closed.has(p.position));
+}
+
 export async function runManagementCycle({ silent = false } = {}) {
   if (_managementBusy) return null;
   _managementBusy = true;
@@ -338,7 +356,7 @@ export async function runManagementCycle({ silent = false } = {}) {
       liveMessage = await createLiveMessage("🔄 Management Cycle", "Evaluating positions...");
     }
     const livePositions = await getMyPositions({ force: true }).catch(() => null);
-    positions = livePositions?.positions || [];
+    positions = await closeLeftoverPositions(livePositions?.positions || []);
 
     if (positions.length === 0) {
       log("cron", "No open positions — triggering screening cycle");
