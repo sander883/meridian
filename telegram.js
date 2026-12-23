@@ -461,8 +461,12 @@ export function stopPolling() {
 }
 
 // ─── Notification helpers ────────────────────────────────────────
-export async function notifyDeploy({ pair, amountSol, position, tx, priceRange, rangeCoverage, binStep, baseFee }) {
+export async function notifyDeploy({ pair, amountSol, position, tx, priceRange, rangeCoverage, binStep, baseFee, dryRun = false }) {
   if (hasActiveLiveMessage()) return;
+  if (dryRun) {
+    await sendHTML(`🧪 <b>DRY RUN</b> — would deploy ${pair}\nAmount: ${amountSol} SOL\nNo transaction sent.`);
+    return;
+  }
   const priceStr = priceRange
     ? `Price range: ${priceRange.min < 0.0001 ? priceRange.min.toExponential(3) : priceRange.min.toFixed(6)} – ${priceRange.max < 0.0001 ? priceRange.max.toExponential(3) : priceRange.max.toFixed(6)}\n`
     : "";
