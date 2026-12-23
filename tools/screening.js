@@ -221,7 +221,8 @@ async function fetchPoolDiscoveryPage({ page_size, filters, timeframe, category 
   const res = await fetch(url);
 
   if (!res.ok) {
-    throw new Error(`Pool Discovery API error: ${res.status} ${res.statusText}`);
+    const detail = (await res.text().catch(() => "")).slice(0, 200);
+    throw new Error(`Pool Discovery API error: ${res.status} ${res.statusText}${detail ? ` — ${detail}` : ""}`);
   }
 
   return res.json();
