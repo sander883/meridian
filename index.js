@@ -5,7 +5,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { agentLoop } from "./agent.js";
 import { log } from "./logger.js";
-import { getMyPositions, closePosition, getActiveBin } from "./tools/dlmm.js";
+import { getMyPositions, closePosition, getActiveBin, flipPosition } from "./tools/dlmm.js";
 import { getWalletBalances } from "./tools/wallet.js";
 import { getTopCandidates, degenScore } from "./tools/screening.js";
 import { formatGmgnCandidateForPrompt } from "./tools/gmgn.js";
@@ -27,6 +27,7 @@ import {
 } from "./telegram.js";
 import { generateBriefing } from "./briefing.js";
 import { getLastBriefingDate, setLastBriefingDate, getTrackedPosition, getTrackedPositions, setPositionInstruction, updatePnlAndCheckExits, confirmPeak, registerExitSignal } from "./state.js";
+import { shouldFlip } from "./flip.js";
 import { getActiveStrategy } from "./strategy-library.js";
 import { recordPositionSnapshot, recallForPool, addPoolNote } from "./pool-memory.js";
 import { checkSmartWalletsOnPool } from "./smart-wallets.js";
@@ -219,6 +220,28 @@ After evaluating, write a brief one-line result per position.
   return lines.join("\n");
 }
 
+/**
+ * Flip every position whose price has reached its flip trigger. Deterministic, no LLM.
+ * Caller must hold _managementBusy. Returns the addresses that were flipped.
+ */
+async function runDueFlips(positions) {
+  const flipped = [];
+  for (const p of positions) {
+    const { flip, dropPct } = shouldFlip(getTrackedPosition(p.position), p.active_bin);
+    if (!flip) continue;
+    log("flip", `${p.pair}: price ${dropPct.toFixed(1)}% from entry — flipping`);
+    const res = await flipPosition({ position_address: p.position });
+    if (res.dry_run) continue;
+    if (res.success) {
+      flipped.push(p.position);
+      sendMessage(`🔁 Bid-ask flip: ${p.pair}\nPrice ${dropPct.toFixed(1)}% from entry\nTx: ${res.tx}`).catch(() => {});
+    } else if (getTrackedPosition(p.position)?.flip?.attempts === 3) {
+      sendMessage(`⚠️ Flip failed 3x for ${p.pair}, still retrying: ${res.error}`).catch(() => {});
+    }
+  }
+  return flipped;
+}
+
 export async function runManagementCycle({ silent = false } = {}) {
   if (_managementBusy) return null;
   _managementBusy = true;
@@ -241,6 +264,10 @@ export async function runManagementCycle({ silent = false } = {}) {
       mgmtReport = "No open positions. Triggering screening cycle.";
       runScreeningCycle().catch((e) => log("cron_error", `Triggered screening failed: ${e.message}`));
       return mgmtReport;
+    }
+
+    if ((await runDueFlips(positions)).length > 0) {
+      positions = (await getMyPositions({ force: true }).catch(() => null))?.positions ?? positions;
     }
 
     // Snapshot + load pool memory
@@ -762,12 +789,27 @@ Summarize the current portfolio health, total fees earned, and performance of al
   const confirmTicks = Math.max(1, Number(config.pnl.confirmTicks ?? 2));
   let _pnlPollBusy = false;
   const pnlPollInterval = setInterval(async () => {
-    if (_managementBusy || _screeningBusy || _pnlPollBusy) return;
-    if (getTrackedPositions(true).length === 0) return;
+    if (_managementBusy || _pnlPollBusy) return;
+    const open = getTrackedPositions(true);
+    if (open.length === 0) return;
+    // Screening can take minutes; keep polling through it only while a flip is still pending.
+    if (_screeningBusy && !open.some((t) => t.flip && !t.flip.flipped_at)) return;
     _pnlPollBusy = true;
     try {
       const result = await getMyPositions({ force: true, silent: true }).catch(() => null);
-      if (!result?.positions?.length) return;
+      if (!result?.positions?.length || _managementBusy) return;
+
+      if (result.positions.some((p) => shouldFlip(getTrackedPosition(p.position), p.active_bin).flip)) {
+        _managementBusy = true;
+        try {
+          await runDueFlips(result.positions);
+        } finally {
+          _managementBusy = false;
+        }
+        return; // values changed — evaluate exits on the next tick
+      }
+      if (_screeningBusy) return;
+
       for (const p of result.positions) {
         confirmPeak(p.position, p.pnl_pct, confirmTicks);
 

@@ -73,6 +73,7 @@ export function trackPosition({
   entry_tvl = null,
   entry_volume = null,
   entry_holders = null,
+  flip = null, // { trigger_drop_pct, bin_step } — see flip.js
 }) {
   const state = load();
   state.positions[position] = {
@@ -111,6 +112,7 @@ export function trackPosition({
     pending_exit_count: 0,
     pending_exit_started_at: null,
     trailing_active: false,
+    flip: flip ? { ...flip, attempts: 0, last_attempt_at: null, flipped_at: null, basis: null } : null,
   };
   pushEvent(state, { action: "deploy", position, pool_name: pool_name || pool });
   save(state);
@@ -194,6 +196,23 @@ export function recordClose(position_address, reason) {
   pushEvent(state, { action: "close", position: position_address, pool_name: pos.pool_name || pos.pool, reason });
   save(state);
   log("state", `Position ${position_address} marked closed: ${reason}`);
+}
+
+/**
+ * Merge fields into a position's flip record. Pass flipped_at to mark it done.
+ */
+export function updateFlip(position_address, patch) {
+  const state = load();
+  const pos = state.positions[position_address];
+  if (!pos?.flip) return null;
+  Object.assign(pos.flip, patch);
+  if (patch.flipped_at) {
+    pos.rebalance_count = (pos.rebalance_count || 0) + 1;
+    pos.notes.push(`Bid-ask flipped at ${patch.flipped_at}`);
+    pushEvent(state, { action: "flip", position: position_address, pool_name: pos.pool_name || pos.pool });
+  }
+  save(state);
+  return pos.flip;
 }
 
 /**

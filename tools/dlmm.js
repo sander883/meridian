@@ -22,12 +22,14 @@ import {
   getTrackedPosition,
   minutesOutOfRange,
   syncOpenPositions,
+  updateFlip,
 } from "../state.js";
 import { recordPerformance } from "../lessons.js";
 import { isBaseMintOnCooldown, isPoolOnCooldown } from "../pool-memory.js";
 import { normalizeMint } from "./wallet.js";
 import { appendDecision } from "../decision-log.js";
 import { getAndClearStagedSignals } from "../signal-tracker.js";
+import { resolveFlipPlan, flipInflation } from "../flip.js";
 import { computePositions, fetchDlmmPnlForPool } from "./pnl.js";
 
 // ─── Lazy SDK loader ───────────────────────────────────────────
@@ -37,6 +39,8 @@ import { computePositions, fetchDlmmPnlForPool } from "./pnl.js";
 let _DLMM = null;
 let _StrategyType = null;
 let _getBinIdFromPrice = null;
+let _buildLiquidityStrategyParameters = null;
+let _getLiquidityStrategyParameterBuilder = null;
 let _getPriceOfBinByBinId = null;
 let _getBinArrayKeysCoverage = null;
 let _getBinArrayIndexesCoverage = null;
@@ -52,6 +56,8 @@ async function getDLMM() {
     _StrategyType = mod.StrategyType;
     _getBinIdFromPrice = mod.default?.getBinIdFromPrice;
     _getPriceOfBinByBinId = mod.getPriceOfBinByBinId;
+    _buildLiquidityStrategyParameters = mod.buildLiquidityStrategyParameters;
+    _getLiquidityStrategyParameterBuilder = mod.getLiquidityStrategyParameterBuilder;
     _getBinArrayKeysCoverage = mod.getBinArrayKeysCoverage;
     _getBinArrayIndexesCoverage = mod.getBinArrayIndexesCoverage;
     _deriveBinArrayBitmapExtension = mod.deriveBinArrayBitmapExtension;
@@ -64,6 +70,8 @@ async function getDLMM() {
     StrategyType: _StrategyType,
     getBinIdFromPrice: _getBinIdFromPrice,
     getPriceOfBinByBinId: _getPriceOfBinByBinId,
+    buildLiquidityStrategyParameters: _buildLiquidityStrategyParameters,
+    getLiquidityStrategyParameterBuilder: _getLiquidityStrategyParameterBuilder,
     getBinArrayKeysCoverage: _getBinArrayKeysCoverage,
     getBinArrayIndexesCoverage: _getBinArrayIndexesCoverage,
     deriveBinArrayBitmapExtension: _deriveBinArrayBitmapExtension,
@@ -72,6 +80,9 @@ async function getDLMM() {
     BIN_ARRAY_BITMAP_FEE: _BIN_ARRAY_BITMAP_FEE,
   };
 }
+
+// Bins the price may move between building and landing a flip; beyond this it reverts and retries.
+const FLIP_MAX_ACTIVE_BIN_SLIPPAGE = 3;
 
 // ─── Lazy wallet/connection init ──────────────────────────────
 // Avoids crashing on import when WALLET_PRIVATE_KEY is not yet set
@@ -589,6 +600,9 @@ export async function deployPosition({
   const activeStrategy = strategy || config.strategy.strategy;
   let activeBinsBelow = bins_below ?? config.strategy.defaultBinsBelow ?? config.strategy.minBinsBelow;
   let activeBinsAbove = bins_above ?? 0;
+  // Flip mode owns the range: ignore volatility-scaled bins unless an explicit downside_pct is given.
+  const flipPlan = resolveFlipPlan({ strategyConfig: config.strategy, strategy: activeStrategy, downsidePct: downside_pct });
+  if (flipPlan) downside_pct = flipPlan.rangeDownsidePct;
   const parsedVolatility = volatility == null ? null : Number(volatility);
   const normalizedVolatility = parsedVolatility != null && Number.isFinite(parsedVolatility) ? parsedVolatility : null;
 
@@ -701,6 +715,7 @@ export async function deployPosition({
         amount_x: finalAmountX,
         amount_y: finalAmountY,
         wide_range: totalBins > 69,
+        flip_at_drop_pct: flipPlan?.triggerDropPct ?? null,
       },
       message: "DRY RUN — no transaction sent",
     };
@@ -825,6 +840,7 @@ export async function deployPosition({
           entry_tvl,
           entry_volume,
           entry_holders,
+          flip: flipPlan ? { trigger_drop_pct: flipPlan.triggerDropPct, bin_step: actualBinStep } : null,
         });
       }
 
@@ -967,6 +983,7 @@ export async function deployPosition({
       entry_tvl,
       entry_volume,
       entry_holders,
+      flip: flipPlan ? { trigger_drop_pct: flipPlan.triggerDropPct, bin_step: actualBinStep } : null,
     });
 
     appendDecision({
@@ -1009,6 +1026,7 @@ export async function deployPosition({
       base_fee: actualBaseFee,
       strategy: activeStrategy,
       wide_range: isWideRange,
+      flip_at_drop_pct: flipPlan?.triggerDropPct ?? null,
       amount_x: finalAmountX,
       amount_y: finalAmountY,
       txs: txHashes,
@@ -1016,6 +1034,101 @@ export async function deployPosition({
   } catch (error) {
     log("deploy_error", error.message);
     return { success: false, error: error.message };
+  }
+}
+
+// ─── Bid-Ask Flip ──────────────────────────────────────────────
+/**
+ * Re-place the tokens a dropped bid_ask position has bought as bid_ask above the
+ * active bin, keeping the same position account and range. Withdraw + re-deposit is
+ * one rebalanceLiquidity instruction, so it either fully applies or changes nothing:
+ * tokens are never left in the wallet and no swap happens. SOL below price is untouched.
+ */
+export async function flipPosition({ position_address }) {
+  position_address = normalizeMint(position_address);
+  if (process.env.DRY_RUN === "true") {
+    return { dry_run: true, would_flip: position_address, message: "DRY RUN — no transaction sent" };
+  }
+  const tracked = getTrackedPosition(position_address);
+  if (!tracked?.flip) return { success: false, error: "Position was not deployed with bid-ask flip" };
+  if (tracked.closed) return { success: false, error: "Position already closed" };
+  if (tracked.flip.flipped_at) return { success: false, error: "Position already flipped" };
+
+  updateFlip(position_address, {
+    attempts: (tracked.flip.attempts || 0) + 1,
+    last_attempt_at: new Date().toISOString(),
+  });
+
+  try {
+    const wallet = getWallet();
+    const { StrategyType, buildLiquidityStrategyParameters, getLiquidityStrategyParameterBuilder } = await getDLMM();
+    const positionPubKey = new PublicKey(position_address);
+    poolCache.delete(tracked.pool); // need the current active bin
+    const pool = await getPool(tracked.pool);
+    const { positionData } = await pool.getPosition(positionPubKey);
+
+    const activeId = pool.lbPair.activeId;
+    const fromBinId = Math.max(activeId + 1, positionData.lowerBinId);
+    const toBinId = positionData.upperBinId;
+    if (toBinId <= fromBinId) return { success: false, error: "Price is back at the top of the range — nothing to flip" };
+
+    const amountX = positionData.positionBinData
+      .filter((bin) => bin.binId >= fromBinId && bin.binId <= toBinId)
+      .reduce((sum, bin) => sum.add(new BN(bin.positionXAmount)), new BN(0));
+    if (amountX.isZero()) return { success: false, error: "No tokens above the active bin to flip" };
+
+    // Remember the original capital before the re-deposit inflates Meteora's totals.
+    if (!tracked.flip.basis) {
+      const history = (await fetchDlmmPnlForPool(tracked.pool, wallet.publicKey.toString()))[position_address];
+      updateFlip(position_address, {
+        basis: {
+          usd: safeNum(history?.allTimeDeposits?.total?.usd) || null,
+          sol: safeNum(history?.allTimeDeposits?.total?.sol) || tracked.amount_sol || null,
+        },
+      });
+    }
+
+    const minDeltaId = new BN(fromBinId - activeId);
+    const maxDeltaId = new BN(toBinId - activeId);
+    const shape = buildLiquidityStrategyParameters(
+      amountX, new BN(0), minDeltaId, maxDeltaId,
+      new BN(pool.lbPair.binStep), false, new BN(activeId),
+      getLiquidityStrategyParameterBuilder(StrategyType.BidAsk),
+    );
+    const simulation = await pool.simulateRebalancePosition(
+      positionPubKey, positionData, false, false,
+      [{ minDeltaId, maxDeltaId, ...shape, favorXInActiveBin: false }],
+      [{ minBinId: new BN(fromBinId), maxBinId: new BN(toBinId), bps: new BN(10000) }],
+    );
+    const { initBinArrayInstructions, rebalancePositionInstruction } =
+      await pool.rebalancePosition(simulation, new BN(FLIP_MAX_ACTIVE_BIN_SLIPPAGE), wallet.publicKey, 1);
+    if (initBinArrayInstructions.length > 0) {
+      return { success: false, error: "Flip would need to pay for new bin arrays — refusing" };
+    }
+
+    log("flip", `Flipping ${tracked.pool_name || position_address}: active ${activeId}, tokens → bins ${fromBinId}..${toBinId}`);
+    const tx = new Transaction().add(...rebalancePositionInstruction);
+    const txHash = await sendAndConfirmTransaction(getConnection(), tx, [wallet]);
+    updateFlip(position_address, { flipped_at: new Date().toISOString() });
+    _positionsCacheAt = 0;
+    poolCache.delete(tracked.pool);
+    log("flip", `SUCCESS tx: ${txHash}`);
+
+    appendDecision({
+      type: "flip",
+      actor: "MANAGER",
+      pool: tracked.pool,
+      pool_name: tracked.pool_name,
+      position: position_address,
+      summary: `Bid-ask flipped into bins ${fromBinId}→${toBinId}`,
+      reason: `Price dropped at least ${tracked.flip.trigger_drop_pct}% from entry`,
+      metrics: { active_bin: activeId, min_bin: fromBinId, max_bin: toBinId },
+    });
+    return { success: true, position: position_address, pool: tracked.pool, active_bin: activeId, ask_range: { min: fromBinId, max: toBinId }, tx: txHash };
+  } catch (error) {
+    const message = error?.message || String(error); // the SDK throws bare strings
+    log("flip_error", message);
+    return { success: false, error: message };
   }
 }
 
@@ -1099,10 +1212,11 @@ export async function getPositionPnl({ pool_address, position_address }) {
     const reportedPnlPct = solMode
       ? maybeNum(p.pnlSolPctChange)
       : maybeNum(p.pnlPctChange);
-    const derivedPnlPct = deriveOpenPnlPct(p, solMode);
+    const tracked = getTrackedPosition(position_address);
+    const derivedPnlPct = deriveOpenPnlPct(p, solMode, tracked);
     return {
       pnl_usd:           roundNum(solMode ? p.pnlSol : p.pnlUsd, 4),
-      pnl_pct:           roundNum(reportedPnlPct ?? derivedPnlPct ?? 0, 2),
+      pnl_pct:           roundNum((tracked?.flip?.basis ? derivedPnlPct : null) ?? reportedPnlPct ?? derivedPnlPct ?? 0, 2),
       current_value_usd: roundNum(currentValue, 4),
       unclaimed_fee_usd: roundNum(unclaimedValue, 4),
       all_time_fees_usd: roundNum(solMode ? p.allTimeFees?.total?.sol : p.allTimeFees?.total?.usd, 4),
@@ -1175,7 +1289,11 @@ function getClosedPnlValue(posEntry, solMode = false) {
     : maybeNum(posEntry?.pnlUsd) ?? maybeNum(posEntry?.pnl?.value) ?? 0;
 }
 
-function getClosedPnlPct(posEntry, solMode = false) {
+function getClosedPnlPct(posEntry, solMode = false, tracked = null) {
+  const totalDeposit = safeNum(solMode ? posEntry?.allTimeDeposits?.total?.sol : posEntry?.allTimeDeposits?.total?.usd);
+  const inflation = flipInflation(tracked, totalDeposit, solMode ? "sol" : "usd");
+  if (inflation > 0) return (getClosedPnlValue(posEntry, solMode) / (totalDeposit - inflation)) * 100;
+
   const reported = solMode
     ? maybeNum(posEntry?.pnlSolPctChange) ?? maybeNum(posEntry?.pnl?.percentNative)
     : maybeNum(posEntry?.pnlPctChange) ?? maybeNum(posEntry?.pnl?.percent);
@@ -1188,7 +1306,7 @@ function getClosedPnlPct(posEntry, solMode = false) {
   return deposit && deposit > 0 ? (pnl / deposit) * 100 : 0;
 }
 
-function deriveOpenPnlPct(binData, solMode = false) {
+function deriveOpenPnlPct(binData, solMode = false, tracked = null) {
   if (!binData) return null;
 
   const deposit = solMode
@@ -1210,7 +1328,7 @@ function deriveOpenPnlPct(binData, solMode = false) {
     : safeNum(binData.allTimeFees?.total?.usd);
 
   const pnl = balances + unclaimedFees + withdrawals + fees - deposit;
-  return (pnl / deposit) * 100;
+  return (pnl / (deposit - flipInflation(tracked, deposit, solMode ? "sol" : "usd"))) * 100;
 }
 
 function deriveLpAgentPnlPct(lpData, solMode = false) {
@@ -1337,8 +1455,10 @@ export async function getMyPositions({ force = false, silent = false, wallet_add
         const derivedPnlPct = lpData
           ? deriveLpAgentPnlPct(lpData, config.management.solMode)
           : binData
-            ? deriveOpenPnlPct(binData, config.management.solMode)
+            ? deriveOpenPnlPct(binData, config.management.solMode, tracked)
             : null;
+        // After a flip, Meteora's own % is diluted by the re-deposit — use ours.
+        const effectivePnlPct = tracked?.flip?.basis && derivedPnlPct != null ? derivedPnlPct : reportedPnlPct;
         const pnlPctDiff = reportedPnlPct != null && derivedPnlPct != null
           ? Math.abs(reportedPnlPct - derivedPnlPct)
           : null;
@@ -1424,7 +1544,7 @@ export async function getMyPositions({ force = false, silent = false, wallet_add
             ? Math.round(parseFloat(binData.pnlUsd || 0) * 10000) / 10000
             : null,
           pnl_pct:            (lpData || binData)
-            ? Math.round(reportedPnlPct * 100) / 100
+            ? Math.round(effectivePnlPct * 100) / 100
             : null,
           pnl_pct_derived:    derivedPnlPct != null ? Math.round(derivedPnlPct * 100) / 100 : null,
           pnl_pct_diff:       pnlPctDiff != null ? Math.round(pnlPctDiff * 100) / 100 : null,
@@ -1747,9 +1867,10 @@ export async function closePosition({ position_address, reason }) {
                 if (posEntry) {
                   pnlTrueUsd = safeNum(posEntry.pnlUsd);
                   pnlUsd = config.management.solMode ? getClosedPnlValue(posEntry, true) : pnlTrueUsd;
-                  pnlPct = getClosedPnlPct(posEntry, config.management.solMode);
-                  finalValueUsd = parseFloat(posEntry.allTimeWithdrawals?.total?.usd || 0);
-                  initialUsd = parseFloat(posEntry.allTimeDeposits?.total?.usd || 0);
+                  pnlPct = getClosedPnlPct(posEntry, config.management.solMode, tracked);
+                  const flipUsd = flipInflation(tracked, posEntry.allTimeDeposits?.total?.usd, "usd");
+                  finalValueUsd = parseFloat(posEntry.allTimeWithdrawals?.total?.usd || 0) - flipUsd;
+                  initialUsd = parseFloat(posEntry.allTimeDeposits?.total?.usd || 0) - flipUsd;
                   feesUsd = parseFloat(posEntry.allTimeFees?.total?.usd || 0) || feesUsd;
                   break;
                 }
@@ -1994,9 +2115,11 @@ export async function closePosition({ position_address, reason }) {
             if (posEntry) {
               const nextPnlUsd = safeNum(posEntry.pnlUsd);
               const nextPnlValue = config.management.solMode ? getClosedPnlValue(posEntry, true) : nextPnlUsd;
-              const nextPnlPct = getClosedPnlPct(posEntry, config.management.solMode);
-              const nextFinalValueUsd = parseFloat(posEntry.allTimeWithdrawals?.total?.usd || 0);
-              const nextInitialUsd = parseFloat(posEntry.allTimeDeposits?.total?.usd || 0);
+              const nextPnlPct = getClosedPnlPct(posEntry, config.management.solMode, tracked);
+              // Strip flip re-deposits from both sides so lessons see the original capital.
+              const flipUsd = flipInflation(tracked, posEntry.allTimeDeposits?.total?.usd, "usd");
+              const nextFinalValueUsd = parseFloat(posEntry.allTimeWithdrawals?.total?.usd || 0) - flipUsd;
+              const nextInitialUsd = parseFloat(posEntry.allTimeDeposits?.total?.usd || 0) - flipUsd;
               const nextFeesUsd = parseFloat(posEntry.allTimeFees?.total?.usd || 0) || feesUsd;
 
               if (shouldRejectClosedPnl(nextPnlPct, reason || tracked?.close_reason)) {

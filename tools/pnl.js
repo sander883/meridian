@@ -7,6 +7,7 @@ import {
   markInRange,
   minutesOutOfRange,
 } from "../state.js";
+import { flipInflation } from "../flip.js";
 
 // ─── Public-infra PnL engine ───────────────────────────────────
 // Live position value (current liquidity + claimable fees) is read ON-CHAIN
@@ -172,8 +173,12 @@ function buildPosition(f, prices, solUsd, meteora, solMode) {
 
   const pnlUsd = balancesUsd + withdrawUsd + claimableUsd + claimedUsd - depositsUsd;
   const pnlSol = balancesSol + withdrawSol + claimableSol + claimedSol - depositsSol;
-  const pctUsd = depositsUsd > 0 ? (pnlUsd / depositsUsd) * 100 : 0;
-  const pctSol = depositsSol > 0 ? (pnlSol / depositsSol) * 100 : 0;
+  // A bid-ask flip re-deposits withdrawn tokens; keep PnL % relative to the original capital.
+  const tracked = getTrackedPosition(f.position);
+  const basisUsd = depositsUsd - flipInflation(tracked, depositsUsd, "usd");
+  const basisSol = depositsSol - flipInflation(tracked, depositsSol, "sol");
+  const pctUsd = basisUsd > 0 ? (pnlUsd / basisUsd) * 100 : 0;
+  const pctSol = basisSol > 0 ? (pnlSol / basisSol) * 100 : 0;
 
   const ourPct = solMode ? pctSol : pctUsd;
 
@@ -204,7 +209,6 @@ function buildPosition(f, prices, solUsd, meteora, solMode) {
   if (inRange) markInRange(f.position);
   else markOutOfRange(f.position);
 
-  const tracked = getTrackedPosition(f.position);
   const ageFromState = tracked?.deployed_at
     ? Math.floor((Date.now() - new Date(tracked.deployed_at).getTime()) / 60000)
     : null;

@@ -159,6 +159,7 @@ All fields are optional — defaults shown. Edit `user-config.json`.
 | `timeframe` | `5m` | Candle timeframe used in screening |
 | `category` | `trending` | Pool category filter for screening |
 | `takeProfitPct` | `5` | Close position when PnL reaches this % threshold |
+| `bidAskFlipEnabled` | `false` | Bid-ask flip: open to `-flipRangeDownsidePct` (default 70), flip bought tokens above price at `-flipTriggerDropPct` (default 35) |
 | `outOfRangeWaitMinutes` | `30` | Minutes a position can be out of range before alerting / acting |
 
 ---

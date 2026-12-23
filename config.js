@@ -207,6 +207,11 @@ export const config = {
     minBinsBelow: strategyMinBinsBelow,
     maxBinsBelow: strategyMaxBinsBelow,
     defaultBinsBelow: strategyDefaultBinsBelow,
+    // Bid-ask flip (see flip.js): open bid_ask down to -flipRangeDownsidePct, and once price
+    // is -flipTriggerDropPct from entry re-place the bought tokens as bid_ask above price.
+    bidAskFlipEnabled:    u.bidAskFlipEnabled    ?? false,
+    flipRangeDownsidePct: u.flipRangeDownsidePct ?? 70,
+    flipTriggerDropPct:   u.flipTriggerDropPct   ?? 35,
   },
 
   // ─── Scheduling ─────────────────────────

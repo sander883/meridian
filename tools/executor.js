@@ -385,6 +385,9 @@ const toolMap = {
       minBinsBelow: ["strategy", "minBinsBelow"],
       maxBinsBelow: ["strategy", "maxBinsBelow"],
       defaultBinsBelow: ["strategy", "defaultBinsBelow"],
+      bidAskFlipEnabled: ["strategy", "bidAskFlipEnabled"],
+      flipRangeDownsidePct: ["strategy", "flipRangeDownsidePct"],
+      flipTriggerDropPct: ["strategy", "flipTriggerDropPct"],
       // hivemind
       hiveMindUrl: ["hiveMind", "url"],
       hiveMindApiKey: ["hiveMind", "apiKey"],

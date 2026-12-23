@@ -253,6 +253,9 @@ const FIELD_SECTIONS = [
       { key: "minBinsBelow", label: "Min bins below active price", type: "number", min: 35 },
       { key: "maxBinsBelow", label: "Max bins below active price", type: "number", min: 35 },
       { key: "defaultBinsBelow", label: "Default bins below active price", type: "number", min: 35 },
+      { key: "bidAskFlipEnabled", label: "Bid-ask flip enabled", type: "boolean" },
+      { key: "flipRangeDownsidePct", label: "Flip: range below entry (%)", type: "number", min: 1 },
+      { key: "flipTriggerDropPct", label: "Flip: trigger drop from entry (%)", type: "number", min: 1 },
     ],
   },
   {

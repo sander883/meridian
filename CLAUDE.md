@@ -81,6 +81,8 @@ Sets defined in `agent.js:6-7`. If you add a tool, also add it to the relevant s
 | maxBundlersPct | screening | 30 |
 | maxTop10Pct | screening | 60 |
 | blockedLaunchpads | screening | [] |
+| bidAskFlipEnabled | strategy | false |
+| flipRangeDownsidePct / flipTriggerDropPct | strategy | 70 / 35 |
 | deployAmountSol | management | 0.5 |
 | maxDeployAmount | risk | 50 |
 | maxPositions | risk | 3 |
@@ -133,6 +135,18 @@ clamped to [minBinsBelow, maxBinsBelow]
 - Low valid volatility → minBinsBelow
 - High volatility (5+) → maxBinsBelow
 - Any value in between is valid (continuous, not tiered)
+
+---
+
+## Bid-Ask Flip
+
+Enabled with `bidAskFlipEnabled` (bid_ask only, applies to positions deployed after enabling):
+
+1. Deploy covers `flipRangeDownsidePct` below entry, overriding the volatility-scaled `bins_below`. An explicit `downside_pct` still wins.
+2. When the active bin is `flipTriggerDropPct` below entry, `flipPosition()` (tools/dlmm.js) moves the bought tokens into a bid_ask above price, in the same position. SOL below price is untouched; no swap.
+3. Withdraw + re-deposit is one atomic instruction. If price moves >3 bins before it lands it reverts and is retried with backoff.
+
+Each position flips once. Checked by the PnL poller (also while screening) and the management cycle, after which normal exits still apply. Decision logic is in `flip.js`; test with `npm run test:flip`. `state.json` keeps the original deposit in `flip.basis` so PnL % is not diluted by the re-deposit.
 
 ---
 
