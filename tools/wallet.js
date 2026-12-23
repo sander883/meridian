@@ -25,6 +25,11 @@ function getWallet() {
   return _wallet;
 }
 
+const TOKEN_PROGRAMS = [
+  new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"),
+  new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"), // Token-2022
+];
+
 const JUPITER_PRICE_API = "https://api.jup.ag/price/v3";
 const JUPITER_SWAP_V2_API = "https://api.jup.ag/swap/v2";
 const DEFAULT_JUPITER_API_KEY = "b15d42e9-e0e4-4f90-a424-ae41ceeaa382";
@@ -52,9 +57,71 @@ function getJupiterReferralParams() {
   return { referralAccount, referralFee: Math.round(referralFee) };
 }
 
+/** HELIUS_API_KEY from .env, else the key embedded in a Helius RPC_URL. */
+function getHeliusKey() {
+  const key = String(process.env.HELIUS_API_KEY || "").trim();
+  if (key && !key.startsWith("your_")) return key;
+  try {
+    const url = new URL(process.env.RPC_URL);
+    return url.hostname.endsWith("helius-rpc.com") ? url.searchParams.get("api-key") : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Balances straight from the RPC node, priced by Jupiter. Prices are null when unavailable. */
+async function getBalancesFromRpc(walletAddress) {
+  const connection = getConnection();
+  const owner = new PublicKey(walletAddress);
+  const [lamports, ...accounts] = await Promise.all([
+    connection.getBalance(owner),
+    ...TOKEN_PROGRAMS.map((programId) => connection.getParsedTokenAccountsByOwner(owner, { programId })),
+  ]);
+
+  const amounts = new Map();
+  for (const { account } of accounts.flatMap((a) => a.value)) {
+    const info = account.data?.parsed?.info;
+    const amount = Number(info?.tokenAmount?.uiAmountString ?? 0);
+    if (info?.mint && amount > 0) amounts.set(info.mint, (amounts.get(info.mint) || 0) + amount);
+  }
+
+  const sol = lamports / LAMPORTS_PER_SOL;
+  const mints = [config.tokens.SOL, ...amounts.keys()];
+  const prices = {};
+  for (let i = 0; i < mints.length; i += 50) {
+    try {
+      const res = await fetch(`${JUPITER_PRICE_API}?ids=${mints.slice(i, i + 50).join(",")}`, {
+        headers: { "x-api-key": getJupiterApiKey() },
+      });
+      if (res.ok) Object.assign(prices, await res.json());
+    } catch { /* balances are still valid without prices */ }
+  }
+  const usdOf = (mint, amount) => {
+    const price = Number(prices[mint]?.usdPrice);
+    return price > 0 ? Math.round(amount * price * 100) / 100 : null;
+  };
+
+  const tokens = [
+    { mint: config.tokens.SOL, symbol: "SOL", balance: sol, usd: usdOf(config.tokens.SOL, sol) },
+    ...[...amounts]
+      .filter(([mint]) => mint !== config.tokens.SOL)
+      .map(([mint, balance]) => ({ mint, symbol: mint.slice(0, 8), balance, usd: usdOf(mint, balance) })),
+  ];
+  return {
+    wallet: walletAddress,
+    sol: Math.round(sol * 1e6) / 1e6,
+    sol_price: Math.round((Number(prices[config.tokens.SOL]?.usdPrice) || 0) * 100) / 100,
+    sol_usd: tokens[0].usd ?? 0,
+    usdc: Math.round((amounts.get(config.tokens.USDC) || 0) * 100) / 100,
+    tokens,
+    total_usd: Math.round(tokens.reduce((sum, t) => sum + (t.usd || 0), 0) * 100) / 100,
+  };
+}
+
 /**
  * Get current wallet balances: SOL, USDC, and all SPL tokens using Helius Wallet API.
- * Returns USD-denominated values provided by Helius.
+ * Returns USD-denominated values provided by Helius. Falls back to the RPC node when Helius
+ * has no key, fails, or reports no SOL.
  */
 export async function getWalletBalances() {
   let walletAddress;
@@ -64,13 +131,10 @@ export async function getWalletBalances() {
     return { wallet: null, sol: 0, sol_price: 0, sol_usd: 0, usdc: 0, tokens: [], total_usd: 0, error: "Wallet not configured" };
   }
 
-  const HELIUS_KEY = process.env.HELIUS_API_KEY;
-  if (!HELIUS_KEY) {
-    log("wallet_error", "HELIUS_API_KEY not set in .env");
-    return { wallet: walletAddress, sol: 0, sol_price: 0, sol_usd: 0, usdc: 0, tokens: [], total_usd: 0, error: "Helius API key missing" };
-  }
-
+  const HELIUS_KEY = getHeliusKey();
   try {
+    if (!HELIUS_KEY) return await getBalancesFromRpc(walletAddress);
+
     const url = `https://api.helius.xyz/v1/wallet/${walletAddress}/balances?api-key=${HELIUS_KEY}`;
     const res = await fetch(url);
     
@@ -86,6 +150,7 @@ export async function getWalletBalances() {
     const usdcEntry = balances.find(b => b.mint === config.tokens.USDC || b.symbol === "USDC");
 
     const solBalance = solEntry?.balance || 0;
+    if (!solBalance) return await getBalancesFromRpc(walletAddress);
     const solPrice = solEntry?.pricePerToken || 0;
     const solUsd = solEntry?.usdValue || 0;
     const usdcBalance = usdcEntry?.balance || 0;
@@ -107,8 +172,17 @@ export async function getWalletBalances() {
       tokens: enrichedTokens,
       total_usd: Math.round((data.totalUsdValue || 0) * 100) / 100,
     };
-  } catch (error) {
-    log("wallet_error", error.message);
+  } catch (firstError) {
+    let error = firstError;
+    if (HELIUS_KEY) {
+      log("wallet_warn", `Helius balance failed (${firstError.message}) — reading balances from RPC`);
+      try {
+        return await getBalancesFromRpc(walletAddress);
+      } catch (rpcError) {
+        error = rpcError;
+      }
+    }
+    log("wallet_error", `Could not read wallet balances: ${error.message}`);
     return {
       wallet: walletAddress,
       sol: 0,
