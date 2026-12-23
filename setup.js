@@ -361,6 +361,8 @@ const FIELD_SECTIONS = [
   {
     title: "LLM",
     fields: [
+      { key: "llmEnabled", label: "Use an LLM (false = pick pools by score)", type: "boolean" },
+      { key: "noLlmMinScore", label: "Min Degen Score to deploy without an LLM", type: "number", min: 0, max: 100 },
       { key: "llmBaseUrl", label: "LLM base URL", type: "string" },
       { key: "llmApiKey", label: "LLM API key", type: "string", preserveExistingMasked: true },
       { key: "llmModel", label: "Default/fallback LLM model", type: "string" },

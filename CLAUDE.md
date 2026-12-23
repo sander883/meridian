@@ -81,6 +81,8 @@ Sets defined in `agent.js:6-7`. If you add a tool, also add it to the relevant s
 | maxBundlersPct | screening | 30 |
 | maxTop10Pct | screening | 60 |
 | blockedLaunchpads | screening | [] |
+| llmEnabled | llm | true |
+| noLlmMinScore | screening | 50 |
 | bidAskFlipEnabled | strategy | false |
 | flipRangeDownsidePct / flipTriggerDropPct | strategy | 70 / 35 |
 | deployAmountSol | management | 0.5 |
@@ -147,6 +149,12 @@ Enabled with `bidAskFlipEnabled` (bid_ask only, applies to positions deployed af
 3. Withdraw + re-deposit is one atomic instruction. If price moves >3 bins before it lands it reverts and is retried with backoff.
 
 Each position flips once. Checked by the PnL poller (also while screening) and the management cycle, after which normal exits still apply. Decision logic is in `flip.js`; test with `npm run test:flip`. `state.json` keeps the original deposit in `flip.basis` so PnL % is not diluted by the re-deposit.
+
+---
+
+## Running Without an LLM
+
+`llmEnabled: false` replaces only the screening decision: `deployByScore()` (index.js) ranks candidates by `degenScore`, requires `noLlmMinScore` (default 50) plus `getLoneCandidateSkipReason()`, always rejects rugpull/PVP flags and missing audit data, and deploys through the same executor safety checks. It tries the next candidate only when a safety check blocked the deploy, never after a failed transaction. `agentLoop()` returns immediately and position notes are ignored, so noted positions follow the normal close rules. Selection logic is in `score-picker.js`; test with `npm run test:score`.
 
 ---
 

@@ -28,6 +28,7 @@ import {
 import { generateBriefing } from "./briefing.js";
 import { getLastBriefingDate, setLastBriefingDate, getTrackedPosition, getTrackedPositions, setPositionInstruction, updatePnlAndCheckExits, confirmPeak, registerExitSignal } from "./state.js";
 import { shouldFlip } from "./flip.js";
+import { rankByScore, deployFirstAllowed } from "./score-picker.js";
 import { getActiveStrategy } from "./strategy-library.js";
 import { recordPositionSnapshot, recallForPool, addPoolNote } from "./pool-memory.js";
 import { checkSmartWalletsOnPool } from "./smart-wallets.js";
@@ -51,7 +52,7 @@ if (isMain) {
     log("startup_warn", `process.cwd() differs from repo root — use "npm run pm2:start" (not "pm2 start index.js" from another directory)`);
   }
   log("startup", `Mode: ${process.env.DRY_RUN === "true" ? "DRY RUN" : "LIVE"}`);
-  log("startup", `Model: ${process.env.LLM_MODEL || "hermes-3-405b"}`);
+  log("startup", config.llm.enabled ? `Model: ${process.env.LLM_MODEL || "hermes-3-405b"}` : `LLM: off — pools picked by score >= ${config.screening.noLlmMinScore}`);
   ensureAgentId();
   bootstrapHiveMind().catch((error) => log("hivemind_warn", `Bootstrap failed: ${error.message}`));
   startHiveMindBackgroundSync();
@@ -298,8 +299,9 @@ export async function runManagementCycle({ silent = false } = {}) {
         actionMap.set(p.position, { action: "CLOSE", rule: "exit", reason: exitMap.get(p.position) });
         continue;
       }
-      // Instruction-set — pass to LLM, can't parse in JS
-      if (p.instruction) {
+      // Instruction-set — pass to LLM, can't parse in JS. Without an LLM the normal
+      // rules must apply, otherwise the position would be left unmanaged.
+      if (p.instruction && config.llm.enabled) {
         actionMap.set(p.position, { action: "INSTRUCTION" });
         continue;
       }
@@ -435,7 +437,7 @@ export async function runScreeningCycle({ silent = false } = {}) {
     liveMessage = await createLiveMessage("🔍 Screening Cycle", "Scanning candidates...");
   }
   timers.screeningLastRun = Date.now();
-  log("cron", `Starting screening cycle [model: ${config.llm.screeningModel}]`);
+  log("cron", `Starting screening cycle [${config.llm.enabled ? `model: ${config.llm.screeningModel}` : "no LLM, by score"}]`);
   try {
     // Reuse pre-fetched balance — no extra RPC call needed
     const currentBalance = preBalance;
@@ -628,6 +630,11 @@ export async function runScreeningCycle({ silent = false } = {}) {
       return block;
     });
 
+    if (!config.llm.enabled) {
+      screenReport = await deployByScore(passing, deployAmount);
+      return screenReport;
+    }
+
     const weightsSummary = config.darwin?.enabled ? getWeightsSummary() : null;
 
     let deployAttempted = false;
@@ -754,6 +761,7 @@ export function startCronJobs() {
   const screenTask = cron.schedule(`*/${Math.max(1, config.schedule.screeningIntervalMin)} * * * *`, runScreeningCycle);
 
   const healthTask = cron.schedule(`0 * * * *`, async () => {
+    if (!config.llm.enabled) return; // the report is LLM-written
     if (_managementBusy) return;
     _managementBusy = true;
     log("cron", "Starting health check");
@@ -869,8 +877,9 @@ Summarize the current portfolio health, total fees earned, and performance of al
         const candidates = (top?.candidates || []).slice().sort((a, b) => degenScore(b, config.opportunity) - degenScore(a, config.opportunity));
         if (!candidates.length) return;
 
-        const minScore = config.opportunity.minScore;
-        const bonus = Number(config.opportunity.smartWalletScoreBonus ?? 0);
+        // Without an LLM use the deploy threshold itself, so a trigger is never a guaranteed skip.
+        const minScore = config.llm.enabled ? config.opportunity.minScore : config.screening.noLlmMinScore;
+        const bonus = config.llm.enabled ? Number(config.opportunity.smartWalletScoreBonus ?? 0) : 0;
         const floor = minScore - bonus; // lowest degen that could qualify, only WITH a smart wallet
 
         // A pool qualifies if degen >= minScore, OR it's borderline (floor..minScore) AND a
@@ -1564,6 +1573,77 @@ async function runDeterministicScreen(limit = 5) {
     : "No candidates available right now.";
 }
 
+function deployCandidate(candidate, deployAmount, binsBelow = computeBinsBelow(candidate.volatility)) {
+  return executeTool("deploy_position", {
+    pool_address: candidate.pool,
+    amount_y: deployAmount,
+    strategy: config.strategy.strategy,
+    bins_below: binsBelow,
+    bins_above: 0,
+    pool_name: candidate.name,
+    base_mint: candidate.base?.mint || candidate.base_mint || null,
+    bin_step: candidate.bin_step,
+    base_fee: candidate.base_fee,
+    volatility: candidate.volatility,
+    fee_tvl_ratio: candidate.fee_active_tvl_ratio ?? candidate.fee_tvl_ratio,
+    organic_score: candidate.organic_score,
+    initial_value_usd: candidate.tvl ?? candidate.active_tvl ?? null,
+  });
+}
+
+/** Screening decision for llmEnabled=false: best Degen Score that passes every flag. */
+async function deployByScore(passing, deployAmount) {
+  const { eligible, rejected } = rankByScore(passing, {
+    scoreOf: ({ pool }) => degenScore(pool, config.opportunity),
+    skipReasonOf: (entry) => {
+      const volatility = Number(entry.pool.volatility);
+      if (!Number.isFinite(volatility) || volatility <= 0) return "volatility data unusable";
+      // Nobody weighs these risks without an LLM, so a high score must not override them.
+      if (entry.pool.is_rugpull) return "rugpull risk flagged";
+      if (entry.pool.is_pvp) return "PVP symbol conflict (rival token with the same symbol)";
+      if (!entry.pool.gmgn && !Number.isFinite(Number(entry.ti?.audit?.top_holders_pct ?? NaN))) return "token audit data unavailable";
+      return getLoneCandidateSkipReason(entry);
+    },
+    minScore: config.screening.noLlmMinScore,
+  });
+  const { pick, result, blocked, error } = await deployFirstAllowed(eligible, ({ pool }) => deployCandidate(pool, deployAmount));
+
+  const rejectedLines = [...blocked, ...rejected]
+    .slice(0, 5)
+    .map((r) => `${r.entry.pool.name} (score ${r.score.toFixed(1)}): ${r.reason}`);
+  const rejectedBlock = rejectedLines.length ? `\n\nREJECTED\n${rejectedLines.map((l) => `- ${l}`).join("\n")}` : "";
+
+  if (pick && !error) {
+    const { pool } = pick.entry;
+    const dryRun = Boolean(result.dry_run);
+    const cover = result.range_coverage;
+    log("screening", `${dryRun ? "[DRY RUN] would deploy" : "Deployed"} ${pool.name} by score ${pick.score.toFixed(1)}`);
+    return [
+      dryRun ? "🧪 DRY RUN — would deploy" : "🚀 DEPLOYED",
+      "",
+      pool.name,
+      pool.pool,
+      "",
+      `◎ ${deployAmount} SOL | ${config.strategy.strategy} | score ${pick.score.toFixed(1)}`,
+      cover ? `Range cover: ${cover.downside_pct}% downside` : null,
+      `Fee/TVL: ${pool.fee_active_tvl_ratio ?? "?"}% | Volume: $${pool.volume_window ?? "?"} | TVL: $${pool.tvl ?? pool.active_tvl ?? "?"} | Volatility: ${pool.volatility}`,
+    ].filter((line) => line !== null).join("\n") + rejectedBlock;
+  }
+
+  const reason = error
+    ? `Deploy of ${pick.entry.pool.name} failed: ${error}`
+    : `No candidate scored >= ${config.screening.noLlmMinScore} and passed every check`;
+  log("screening", `No deploy: ${reason}`);
+  appendDecision({
+    type: "no_deploy",
+    actor: "SCREENER",
+    summary: error ? "Deploy attempt did not succeed" : "Score rules chose no deploy",
+    reason,
+    rejected: rejectedLines,
+  });
+  return `⛔ NO DEPLOY\n\n${reason}.${rejectedBlock}`;
+}
+
 async function deployLatestCandidate(index) {
   const candidate = _latestCandidates[index];
   if (!candidate) {
@@ -1597,21 +1677,8 @@ async function deployLatestCandidate(index) {
   }
   const deployAmount = computeDeployAmount((await getWalletBalances()).sol);
   const binsBelow = computeBinsBelow(candidate.volatility);
-  const result = await executeTool("deploy_position", {
-    pool_address: candidate.pool,
-    amount_y: deployAmount,
-    strategy: config.strategy.strategy,
-    bins_below: binsBelow,
-    bins_above: 0,
-    pool_name: candidate.name,
-    base_mint: candidate.base?.mint || candidate.base_mint || null,
-    bin_step: candidate.bin_step,
-    base_fee: candidate.base_fee,
-    volatility: candidate.volatility,
-    fee_tvl_ratio: candidate.fee_active_tvl_ratio ?? candidate.fee_tvl_ratio,
-    organic_score: candidate.organic_score,
-    initial_value_usd: candidate.tvl ?? candidate.active_tvl ?? null,
-  });
+  const result = await deployCandidate(candidate, deployAmount, binsBelow);
+  if (result?.blocked) throw new Error(result.reason || "Deploy blocked by safety check");
   if (result?.success === false || result?.error) {
     throw new Error(result.error || "Deploy failed");
   }
@@ -1809,7 +1876,7 @@ async function telegramHandler(msg) {
       if (idx < 0 || idx >= positions.length) { await sendMessage("Invalid number. Use /positions first."); return; }
       const pos = positions[idx];
       setPositionInstruction(pos.position, note);
-      await sendMessage(`✅ Note set for ${pos.pair}:\n"${note}"`);
+      await sendMessage(`✅ Note set for ${pos.pair}:\n"${note}"${config.llm.enabled ? "" : "\n⚠️ LLM is off: the note is saved but ignored, normal close rules apply."}`);
     } catch (e) { await sendMessage(`Error: ${e.message}`).catch(() => {}); }
     return;
   }
@@ -2066,6 +2133,12 @@ Commands:
       await runBusy(async () => {
         const pool = latest[pick - 1];
         console.log(`\nDeploying ${DEPLOY} SOL into ${pool.name}...\n`);
+        if (!config.llm.enabled) {
+          const { result } = await deployLatestCandidate(pick - 1);
+          console.log(result?.dry_run ? "\nDRY RUN — no transaction sent\n" : `\nDeployed: ${result?.position}\n`);
+          launchCron();
+          return;
+        }
         const { content: reply } = await agentLoop(
           `Deploy ${DEPLOY} SOL into pool ${pool.pool} (${pool.name}). Call get_active_bin first then deploy_position. Report result.`,
           config.llm.maxSteps,
@@ -2082,6 +2155,11 @@ Commands:
     if (input.toLowerCase() === "auto") {
       await runBusy(async () => {
         console.log("\nAgent is screening for a deploy-worthy candidate...\n");
+        if (!config.llm.enabled) {
+          console.log(`\n${await runScreeningCycle({ silent: true })}\n`);
+          launchCron();
+          return;
+        }
         const { content: reply } = await agentLoop(
           `get_top_candidates, decide whether any candidate is worth deploying, and only call deploy_position with ${DEPLOY} SOL if conviction is strong. If only one candidate is returned and it lacks narrative or smart-wallet confirmation, skip and report NO DEPLOY. Execute now, don't ask.`,
           config.llm.maxSteps,

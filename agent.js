@@ -95,7 +95,8 @@ import { getDecisionSummary } from "./decision-log.js";
 // To use LM Studio: set LLM_BASE_URL=http://localhost:1234/v1 and LLM_API_KEY=lm-studio in .env
 const client = new OpenAI({
   baseURL: process.env.LLM_BASE_URL || "https://openrouter.ai/api/v1",
-  apiKey: process.env.LLM_API_KEY || process.env.OPENROUTER_API_KEY,
+  // The SDK throws on a missing key; without an LLM no key is needed.
+  apiKey: process.env.LLM_API_KEY || process.env.OPENROUTER_API_KEY || (config.llm.enabled ? undefined : "llm-disabled"),
   timeout: 5 * 60 * 1000,
 });
 
@@ -156,6 +157,9 @@ function isThinkingModeToolChoiceError(error) {
  */
 export async function agentLoop(goal, maxSteps = config.llm.maxSteps, sessionHistory = [], agentType = "GENERAL", model = null, maxOutputTokens = null, options = {}) {
   const { interactive = false, onToolStart = null, onToolFinish = null } = options;
+  if (!config.llm.enabled) {
+    return { content: "LLM is off (llmEnabled=false), so free-form chat is unavailable. Send /help for commands." };
+  }
   // Build dynamic system prompt with current portfolio state
   const [portfolio, positions] = await Promise.all([getWalletBalances(), getMyPositions()]);
   const stateSummary = getStateSummary();

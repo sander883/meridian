@@ -159,6 +159,7 @@ All fields are optional — defaults shown. Edit `user-config.json`.
 | `timeframe` | `5m` | Candle timeframe used in screening |
 | `category` | `trending` | Pool category filter for screening |
 | `takeProfitPct` | `5` | Close position when PnL reaches this % threshold |
+| `llmEnabled` | `true` | `false` = no LLM or API key: deploy the candidate with the highest Degen Score that is >= `noLlmMinScore` (default 50) and passes every filter. Free-form chat, the hourly health check and position notes are off |
 | `bidAskFlipEnabled` | `false` | Bid-ask flip: open to `-flipRangeDownsidePct` (default 70), flip bought tokens above price at `-flipTriggerDropPct` (default 35) |
 | `outOfRangeWaitMinutes` | `30` | Minutes a position can be out of range before alerting / acting |
 
