@@ -26,8 +26,9 @@ import {
   createLiveMessage,
 } from "./telegram.js";
 import { generateBriefing } from "./briefing.js";
-import { getLastBriefingDate, setLastBriefingDate, getTrackedPosition, getTrackedPositions, setPositionInstruction, updatePnlAndCheckExits, confirmPeak, registerExitSignal } from "./state.js";
-import { shouldFlip } from "./flip.js";
+import { getLastBriefingDate, setLastBriefingDate, getTrackedPosition, getTrackedPositions, setPositionInstruction, updatePnlAndCheckExits, confirmPeak, registerExitSignal, updateFlip } from "./state.js";
+import { shouldFlip, bounceTouch, hasFlipLeft, flipHoldActive } from "./flip.js";
+import { fetchChartIndicatorsForMint } from "./tools/chart-indicators.js";
 import { rankByScore, deployFirstAllowed } from "./score-picker.js";
 import { getActiveStrategy } from "./strategy-library.js";
 import { recordPositionSnapshot, recallForPool, addPoolNote } from "./pool-memory.js";
@@ -222,20 +223,95 @@ After evaluating, write a brief one-line result per position.
 }
 
 /**
- * Flip every position whose price has reached its flip trigger. Deterministic, no LLM.
+ * Close requested by the user. Takes the management lock so it can never overlap an
+ * automatic flip, claim or close on the same position.
+ */
+async function closeManually(positionAddress) {
+  const deadline = Date.now() + 120_000;
+  while (_managementBusy) {
+    if (Date.now() > deadline) throw new Error("Bot is still busy with another action — try again in a minute");
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  _managementBusy = true;
+  try {
+    return await closePosition({ position_address: positionAddress });
+  } finally {
+    _managementBusy = false;
+  }
+}
+
+const FLIP_INDICATOR_POLL_MS = 30_000;
+const FLIP_INDICATOR_TIMEOUT_MS = 8_000;
+const _flipIndicatorCheckedAt = new Map();
+
+/** Exit thresholds plus the flip pause, which lives in the strategy section. */
+function exitConfig() {
+  return { ...config.management, flipHoldMinutes: config.strategy.flipHoldMinutes };
+}
+
+/**
+ * Bounce-level gate for a flip that price already allows. Returns the reason to flip now,
+ * or null to keep waiting. Missing indicator data only delays the flip up to the max wait.
+ */
+async function flipBounceReason(p, tracked) {
+  const s = config.strategy;
+  if (!s.flipIndicatorEnabled) return "price trigger";
+  const waitingSince = tracked.flip.waiting_since || new Date().toISOString();
+  if (!tracked.flip.waiting_since) {
+    updateFlip(p.position, { waiting_since: waitingSince });
+    log("flip", `${p.pair}: flip due — waiting for a lower BB / Supertrend touch (max ${s.flipIndicatorMaxWaitMin}m)`);
+  }
+  if (Date.now() - new Date(waitingSince).getTime() >= s.flipIndicatorMaxWaitMin * 60_000) {
+    return `no BB/Supertrend touch within ${s.flipIndicatorMaxWaitMin}m`;
+  }
+  const mint = p.base_mint;
+  if (!mint || Date.now() - (_flipIndicatorCheckedAt.get(p.position) || 0) < FLIP_INDICATOR_POLL_MS) return null;
+  _flipIndicatorCheckedAt.set(p.position, Date.now());
+  try {
+    // A hung request must not block the poller: stop loss runs on the same loop.
+    const payload = await withTimeout(
+      fetchChartIndicatorsForMint(mint, { interval: s.flipIndicatorInterval, refresh: true }),
+      FLIP_INDICATOR_TIMEOUT_MS,
+    );
+    const touch = bounceTouch(payload?.latest);
+    if (!touch.available) log("flip", `${p.pair}: indicator data unavailable (${touch.reason})`);
+    return touch.touched ? touch.reason : null;
+  } catch (e) {
+    log("flip", `${p.pair}: indicator check failed (${e.message})`);
+    return null;
+  }
+}
+
+/** Positions to flip now: price trigger reached and, when enabled, bounce level touched. */
+async function findDueFlips(positions) {
+  const due = [];
+  for (const p of positions) {
+    const tracked = getTrackedPosition(p.position);
+    const { flip, dropPct, stage, waiting } = shouldFlip(tracked, p.active_bin);
+    if (!flip) {
+      // Price recovered before the flip: a later dip starts a fresh wait.
+      if (tracked?.flip?.waiting_since && !waiting) updateFlip(p.position, { waiting_since: null });
+      continue;
+    }
+    const why = await flipBounceReason(p, tracked);
+    if (why) due.push({ p, dropPct, stage, why });
+  }
+  return due;
+}
+
+/**
+ * Execute the flips returned by findDueFlips. Deterministic, no LLM.
  * Caller must hold _managementBusy. Returns the addresses that were flipped.
  */
-async function runDueFlips(positions) {
+async function runDueFlips(due) {
   const flipped = [];
-  for (const p of positions) {
-    const { flip, dropPct } = shouldFlip(getTrackedPosition(p.position), p.active_bin);
-    if (!flip) continue;
-    log("flip", `${p.pair}: price ${dropPct.toFixed(1)}% from entry — flipping`);
+  for (const { p, dropPct, stage, why } of due) {
+    log("flip", `${p.pair}: price ${dropPct.toFixed(1)}% from entry — flipping (${stage}, ${why})`);
     const res = await flipPosition({ position_address: p.position });
     if (res.dry_run) continue;
     if (res.success) {
       flipped.push(p.position);
-      sendMessage(`🔁 Bid-ask flip: ${p.pair}\nPrice ${dropPct.toFixed(1)}% from entry\nTx: ${res.tx}`).catch(() => {});
+      sendMessage(`🔁 Bid-ask flip${res.at_bottom ? " (range bottom)" : ""}: ${p.pair}\nPrice ${dropPct.toFixed(1)}% from entry\nPnL: ${p.pnl_pct ?? "?"}%\nTrigger: ${why}\nTx: ${res.tx}`).catch(() => {});
     } else if (getTrackedPosition(p.position)?.flip?.attempts === 3) {
       sendMessage(`⚠️ Flip failed 3x for ${p.pair}, still retrying: ${res.error}`).catch(() => {});
     }
@@ -267,7 +343,7 @@ export async function runManagementCycle({ silent = false } = {}) {
       return mgmtReport;
     }
 
-    if ((await runDueFlips(positions)).length > 0) {
+    if ((await runDueFlips(await findDueFlips(positions))).length > 0) {
       positions = (await getMyPositions({ force: true }).catch(() => null))?.positions ?? positions;
     }
 
@@ -283,7 +359,7 @@ export async function runManagementCycle({ silent = false } = {}) {
     const exitMap = new Map();
     for (const p of positionData) {
       confirmPeak(p.position, p.pnl_pct, 1);
-      const exit = updatePnlAndCheckExits(p.position, p, config.management);
+      const exit = updatePnlAndCheckExits(p.position, p, exitConfig());
       if (exit) {
         exitMap.set(p.position, exit.reason);
         log("state", `Exit alert for ${p.pair}: ${exit.reason}`);
@@ -306,7 +382,7 @@ export async function runManagementCycle({ silent = false } = {}) {
         continue;
       }
 
-      const closeRule = getDeterministicCloseRule(p, config.management);
+      const closeRule = getDeterministicCloseRule(p, exitConfig());
       if (closeRule) {
         actionMap.set(p.position, closeRule);
         continue;
@@ -801,16 +877,18 @@ Summarize the current portfolio health, total fees earned, and performance of al
     const open = getTrackedPositions(true);
     if (open.length === 0) return;
     // Screening can take minutes; keep polling through it only while a flip is still pending.
-    if (_screeningBusy && !open.some((t) => t.flip && !t.flip.flipped_at)) return;
+    if (_screeningBusy && !open.some(hasFlipLeft)) return;
     _pnlPollBusy = true;
     try {
       const result = await getMyPositions({ force: true, silent: true }).catch(() => null);
       if (!result?.positions?.length || _managementBusy) return;
 
-      if (result.positions.some((p) => shouldFlip(getTrackedPosition(p.position), p.active_bin).flip)) {
+      const dueFlips = await findDueFlips(result.positions);
+      if (_managementBusy) return; // a management cycle started during the indicator check
+      if (dueFlips.length > 0) {
         _managementBusy = true;
         try {
-          await runDueFlips(result.positions);
+          await runDueFlips(dueFlips);
         } finally {
           _managementBusy = false;
         }
@@ -822,8 +900,8 @@ Summarize the current portfolio health, total fees earned, and performance of al
         confirmPeak(p.position, p.pnl_pct, confirmTicks);
 
         // Detect an exit signal this tick (rule-based exits, then deterministic close rules).
-        const exit = updatePnlAndCheckExits(p.position, p, config.management);
-        const closeRule = exit ? null : getDeterministicCloseRule(p, config.management);
+        const exit = updatePnlAndCheckExits(p.position, p, exitConfig());
+        const closeRule = exit ? null : getDeterministicCloseRule(p, exitConfig());
         let signal = null, reason = null, rule = "exit";
         if (exit) { signal = exit.action; reason = exit.reason; }
         else if (closeRule) { signal = `RULE_${closeRule.rule}`; reason = closeRule.reason; rule = closeRule.rule; }
@@ -1023,7 +1101,8 @@ function getDeterministicCloseRule(position, managementConfig) {
   if (
     position.fee_per_tvl_24h != null &&
     position.fee_per_tvl_24h < managementConfig.minFeePerTvl24h &&
-    (position.age_minutes ?? 0) >= 60
+    (position.age_minutes ?? 0) >= 60 &&
+    !flipHoldActive(tracked, position.active_bin, managementConfig.flipHoldMinutes)
   ) {
     return { action: "CLOSE", rule: 5, reason: "low yield" };
   }
@@ -1834,7 +1913,7 @@ async function telegramHandler(msg) {
       if (idx < 0 || idx >= positions.length) { await sendMessage("Invalid number. Use /positions first."); return; }
       const pos = positions[idx];
       await sendMessage(`Closing ${pos.pair}...`);
-      const result = await closePosition({ position_address: pos.position });
+      const result = await closeManually(pos.position);
       if (result.success) {
         const closeTxs = result.close_txs?.length ? result.close_txs : result.txs;
         const claimNote = result.claim_txs?.length ? `\nClaim txs: ${result.claim_txs.join(", ")}` : "";
@@ -1854,7 +1933,7 @@ async function telegramHandler(msg) {
       const results = [];
       for (const pos of positions) {
         try {
-          const result = await closePosition({ position_address: pos.position });
+          const result = await closeManually(pos.position);
           results.push(`${pos.pair}: ${result.success ? "closed" : `failed (${result.error || "unknown"})`}`);
         } catch (error) {
           results.push(`${pos.pair}: failed (${error.message})`);

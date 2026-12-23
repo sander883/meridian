@@ -29,7 +29,7 @@ import { isBaseMintOnCooldown, isPoolOnCooldown } from "../pool-memory.js";
 import { normalizeMint } from "./wallet.js";
 import { appendDecision } from "../decision-log.js";
 import { getAndClearStagedSignals } from "../signal-tracker.js";
-import { resolveFlipPlan, flipInflation } from "../flip.js";
+import { resolveFlipPlan, flipInflation, pendingFlipStage, isBelowRange } from "../flip.js";
 import { computePositions, fetchDlmmPnlForPool } from "./pnl.js";
 
 // ─── Lazy SDK loader ───────────────────────────────────────────
@@ -840,7 +840,7 @@ export async function deployPosition({
           entry_tvl,
           entry_volume,
           entry_holders,
-          flip: flipPlan ? { trigger_drop_pct: flipPlan.triggerDropPct, bin_step: actualBinStep } : null,
+          flip: flipPlan ? { trigger_drop_pct: flipPlan.triggerDropPct, bin_step: actualBinStep, at_bottom: flipPlan.atRangeBottom } : null,
         });
       }
 
@@ -983,7 +983,7 @@ export async function deployPosition({
       entry_tvl,
       entry_volume,
       entry_holders,
-      flip: flipPlan ? { trigger_drop_pct: flipPlan.triggerDropPct, bin_step: actualBinStep } : null,
+      flip: flipPlan ? { trigger_drop_pct: flipPlan.triggerDropPct, bin_step: actualBinStep, at_bottom: flipPlan.atRangeBottom } : null,
     });
 
     appendDecision({
@@ -1052,7 +1052,9 @@ export async function flipPosition({ position_address }) {
   const tracked = getTrackedPosition(position_address);
   if (!tracked?.flip) return { success: false, error: "Position was not deployed with bid-ask flip" };
   if (tracked.closed) return { success: false, error: "Position already closed" };
-  if (tracked.flip.flipped_at) return { success: false, error: "Position already flipped" };
+  if (tracked.flip.bottom_flipped_at || (tracked.flip.flipped_at && !tracked.flip.at_bottom)) {
+    return { success: false, error: "Position already flipped" };
+  }
 
   updateFlip(position_address, {
     attempts: (tracked.flip.attempts || 0) + 1,
@@ -1068,6 +1070,9 @@ export async function flipPosition({ position_address }) {
     const { positionData } = await pool.getPosition(positionPubKey);
 
     const activeId = pool.lbPair.activeId;
+    if (!pendingFlipStage(tracked, activeId)) {
+      return { success: false, error: "Price is back inside the range — second flip not due" };
+    }
     const fromBinId = Math.max(activeId + 1, positionData.lowerBinId);
     const toBinId = positionData.upperBinId;
     if (toBinId <= fromBinId) return { success: false, error: "Price is back at the top of the range — nothing to flip" };
@@ -1109,7 +1114,16 @@ export async function flipPosition({ position_address }) {
     log("flip", `Flipping ${tracked.pool_name || position_address}: active ${activeId}, tokens → bins ${fromBinId}..${toBinId}`);
     const tx = new Transaction().add(...rebalancePositionInstruction);
     const txHash = await sendAndConfirmTransaction(getConnection(), tx, [wallet]);
-    updateFlip(position_address, { flipped_at: new Date().toISOString() });
+    // Under the range every token was just re-placed, so no later flip is left to do.
+    const atBottom = isBelowRange(tracked, activeId);
+    const flippedAt = new Date().toISOString();
+    updateFlip(position_address, {
+      flipped_at: tracked.flip.flipped_at || flippedAt,
+      ...(atBottom ? { bottom_flipped_at: flippedAt } : {}),
+      attempts: 0,
+      last_attempt_at: null,
+      waiting_since: null,
+    });
     _positionsCacheAt = 0;
     poolCache.delete(tracked.pool);
     log("flip", `SUCCESS tx: ${txHash}`);
@@ -1121,10 +1135,10 @@ export async function flipPosition({ position_address }) {
       pool_name: tracked.pool_name,
       position: position_address,
       summary: `Bid-ask flipped into bins ${fromBinId}→${toBinId}`,
-      reason: `Price dropped at least ${tracked.flip.trigger_drop_pct}% from entry`,
+      reason: atBottom ? "Price fell out of the bottom of the range" : `Price dropped at least ${tracked.flip.trigger_drop_pct}% from entry`,
       metrics: { active_bin: activeId, min_bin: fromBinId, max_bin: toBinId },
     });
-    return { success: true, position: position_address, pool: tracked.pool, active_bin: activeId, ask_range: { min: fromBinId, max: toBinId }, tx: txHash };
+    return { success: true, position: position_address, pool: tracked.pool, active_bin: activeId, ask_range: { min: fromBinId, max: toBinId }, at_bottom: atBottom, tx: txHash };
   } catch (error) {
     const message = error?.message || String(error); // the SDK throws bare strings
     log("flip_error", message);

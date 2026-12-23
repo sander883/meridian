@@ -399,6 +399,11 @@ const toolMap = {
       bidAskFlipEnabled: ["strategy", "bidAskFlipEnabled"],
       flipRangeDownsidePct: ["strategy", "flipRangeDownsidePct"],
       flipTriggerDropPct: ["strategy", "flipTriggerDropPct"],
+      flipAtRangeBottom: ["strategy", "flipAtRangeBottom"],
+      flipHoldMinutes: ["strategy", "flipHoldMinutes"],
+      flipIndicatorEnabled: ["strategy", "flipIndicatorEnabled"],
+      flipIndicatorInterval: ["strategy", "flipIndicatorInterval"],
+      flipIndicatorMaxWaitMin: ["strategy", "flipIndicatorMaxWaitMin"],
       // hivemind
       hiveMindUrl: ["hiveMind", "url"],
       hiveMindApiKey: ["hiveMind", "apiKey"],

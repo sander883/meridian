@@ -22,6 +22,11 @@
   "bidAskFlipEnabled": false,
   "flipRangeDownsidePct": 70,
   "flipTriggerDropPct": 35,
+  "flipAtRangeBottom": false,
+  "flipHoldMinutes": 240,
+  "flipIndicatorEnabled": false,
+  "flipIndicatorInterval": "15_MINUTE",
+  "flipIndicatorMaxWaitMin": 30,
 
   "timeframe": "5m",
   "category": "trending",

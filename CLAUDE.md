@@ -86,6 +86,8 @@ Sets defined in `agent.js:6-7`. If you add a tool, also add it to the relevant s
 | noLlmMinScore | screening | 50 |
 | bidAskFlipEnabled | strategy | false |
 | flipRangeDownsidePct / flipTriggerDropPct | strategy | 70 / 35 |
+| flipAtRangeBottom / flipHoldMinutes | strategy | false / 240 |
+| flipIndicatorEnabled / flipIndicatorInterval / flipIndicatorMaxWaitMin | strategy | false / 15_MINUTE / 30 |
 | deployAmountSol | management | 0.5 |
 | maxDeployAmount | risk | 50 |
 | maxPositions | risk | 3 |
@@ -149,7 +151,11 @@ Enabled with `bidAskFlipEnabled` (bid_ask only, applies to positions deployed af
 2. When the active bin is `flipTriggerDropPct` below entry, `flipPosition()` (tools/dlmm.js) moves the bought tokens into a bid_ask above price, in the same position. SOL below price is untouched; no swap.
 3. Withdraw + re-deposit is one atomic instruction. If price moves >3 bins before it lands it reverts and is retried with backoff.
 
-Each position flips once. Checked by the PnL poller (also while screening) and the management cycle, after which normal exits still apply. Decision logic is in `flip.js`; test with `npm run test:flip`. `state.json` keeps the original deposit in `flip.basis` so PnL % is not diluted by the re-deposit.
+`flipAtRangeBottom: true` adds a second, final flip once the active bin is below the range (all SOL has become tokens). A flip done below the range counts as both. `flipHoldActive()` pauses only the out-of-range and low-yield exits, for `flipHoldMinutes`.
+
+`flipIndicatorEnabled: true` holds a due flip until `bounceTouch()` sees a lower-BB or bullish-Supertrend touch on `flipIndicatorInterval` candles (Agent Meridian chart API), or `flipIndicatorMaxWaitMin` passes. Missing data waits, it never blocks a flip for good.
+
+Whether a position gets a second flip is fixed at deploy. Without `flipAtRangeBottom` each position flips once. Checked by the PnL poller (also while screening) and the management cycle, after which normal exits still apply. Decision logic is in `flip.js`; test with `npm run test:flip`. `state.json` keeps the original deposit in `flip.basis` so PnL % is not diluted by the re-deposit.
 
 ---
 

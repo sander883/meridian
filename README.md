@@ -162,6 +162,8 @@ All fields are optional — defaults shown. Edit `user-config.json`.
 | `takeProfitPct` | `5` | Close position when PnL reaches this % threshold |
 | `llmEnabled` | `true` | `false` = no LLM or API key: deploy the candidate with the highest Degen Score that is >= `noLlmMinScore` (default 50) and passes every filter. Free-form chat, the hourly health check and position notes are off |
 | `bidAskFlipEnabled` | `false` | Bid-ask flip: open to `-flipRangeDownsidePct` (default 70), flip bought tokens above price at `-flipTriggerDropPct` (default 35) |
+| `flipAtRangeBottom` | `false` | Flip a second (last) time once price falls out of the bottom of the range. Out-of-range and low-yield exits pause for `flipHoldMinutes` (default 240); stop loss stays active |
+| `flipIndicatorEnabled` | `false` | Hold a due flip until price touches the lower Bollinger band or Supertrend support on `flipIndicatorInterval` candles (default `15_MINUTE`), at most `flipIndicatorMaxWaitMin` (default 30) |
 | `outOfRangeWaitMinutes` | `30` | Minutes a position can be out of range before alerting / acting |
 
 ---

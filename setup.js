@@ -256,6 +256,11 @@ const FIELD_SECTIONS = [
       { key: "bidAskFlipEnabled", label: "Bid-ask flip enabled", type: "boolean" },
       { key: "flipRangeDownsidePct", label: "Flip: range below entry (%)", type: "number", min: 1 },
       { key: "flipTriggerDropPct", label: "Flip: trigger drop from entry (%)", type: "number", min: 1 },
+      { key: "flipAtRangeBottom", label: "Flip again when price leaves the bottom of the range? (true/false)", type: "boolean" },
+      { key: "flipHoldMinutes", label: "Flip: pause OOR/low-yield exits around the second flip (minutes)", type: "number", min: 0 },
+      { key: "flipIndicatorEnabled", label: "Flip only on a lower-BB / Supertrend-support touch? (true/false)", type: "boolean" },
+      { key: "flipIndicatorInterval", label: "Flip indicator candle", type: "choice", choices: ["5_MINUTE", "15_MINUTE"].map((key) => ({ key, label: key })) },
+      { key: "flipIndicatorMaxWaitMin", label: "Flip anyway after waiting (minutes)", type: "number", min: 0 },
     ],
   },
   {

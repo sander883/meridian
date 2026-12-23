@@ -214,6 +214,11 @@ export const config = {
     bidAskFlipEnabled:    u.bidAskFlipEnabled    ?? false,
     flipRangeDownsidePct: u.flipRangeDownsidePct ?? 70,
     flipTriggerDropPct:   u.flipTriggerDropPct   ?? 35,
+    flipAtRangeBottom:    u.flipAtRangeBottom    ?? false, // flip a second time once price leaves the bottom of the range
+    flipHoldMinutes:      Number(u.flipHoldMinutes ?? 240), // pause OOR/low-yield exits this long around the second flip
+    flipIndicatorEnabled: u.flipIndicatorEnabled ?? false, // wait for a lower-BB or Supertrend-support touch before flipping
+    flipIndicatorInterval: u.flipIndicatorInterval ?? "15_MINUTE", // 5_MINUTE | 15_MINUTE
+    flipIndicatorMaxWaitMin: Number(u.flipIndicatorMaxWaitMin ?? 30), // flip anyway after this long without a touch
   },
 
   // ─── Scheduling ─────────────────────────

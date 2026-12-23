@@ -11,6 +11,7 @@
 import fs from "fs";
 import { log } from "./logger.js";
 import { repoPath } from "./repo-root.js";
+import { flipHoldActive } from "./flip.js";
 
 const STATE_FILE = repoPath("state.json");
 
@@ -73,7 +74,7 @@ export function trackPosition({
   entry_tvl = null,
   entry_volume = null,
   entry_holders = null,
-  flip = null, // { trigger_drop_pct, bin_step } — see flip.js
+  flip = null, // { trigger_drop_pct, bin_step, at_bottom } — see flip.js
 }) {
   const state = load();
   state.positions[position] = {
@@ -112,7 +113,7 @@ export function trackPosition({
     pending_exit_count: 0,
     pending_exit_started_at: null,
     trailing_active: false,
-    flip: flip ? { ...flip, attempts: 0, last_attempt_at: null, flipped_at: null, basis: null } : null,
+    flip: flip ? { ...flip, attempts: 0, last_attempt_at: null, waiting_since: null, flipped_at: null, bottom_flipped_at: null, basis: null } : null,
   };
   pushEvent(state, { action: "deploy", position, pool_name: pool_name || pool });
   save(state);
@@ -199,16 +200,18 @@ export function recordClose(position_address, reason) {
 }
 
 /**
- * Merge fields into a position's flip record. Pass flipped_at to mark it done.
+ * Merge fields into a position's flip record. Pass flipped_at and/or bottom_flipped_at
+ * to record a completed flip.
  */
 export function updateFlip(position_address, patch) {
   const state = load();
   const pos = state.positions[position_address];
   if (!pos?.flip) return null;
   Object.assign(pos.flip, patch);
-  if (patch.flipped_at) {
+  const flippedAt = patch.bottom_flipped_at || patch.flipped_at;
+  if (flippedAt) {
     pos.rebalance_count = (pos.rebalance_count || 0) + 1;
-    pos.notes.push(`Bid-ask flipped at ${patch.flipped_at}`);
+    pos.notes.push(`Bid-ask flipped at ${flippedAt}${patch.bottom_flipped_at ? " (range bottom)" : ""}`);
     pushEvent(state, { action: "flip", position: position_address, pool_name: pos.pool_name || pos.pool });
   }
   save(state);
@@ -444,6 +447,8 @@ export function updatePnlAndCheckExits(position_address, positionData, mgmtConfi
       };
     }
   }
+
+  if (flipHoldActive(pos, positionData.active_bin, mgmtConfig.flipHoldMinutes)) return null;
 
   // ── Out of range too long ──────────────────────────────────────
   if (pos.out_of_range_since) {
