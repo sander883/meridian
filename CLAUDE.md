@@ -214,7 +214,7 @@ Read from pool object at deploy time:
 ```js
 const baseFactor = pool.lbPair.parameters?.baseFactor ?? 0;
 const actualBaseFee = baseFactor > 0
-  ? parseFloat((baseFactor * actualBinStep / 1e6 * 100).toFixed(4))
+  ? parseFloat((baseFactor * actualBinStep / 1e6).toFixed(4))
   : null;
 ```
 
