@@ -19,6 +19,7 @@
     "test:syntax": "find . -path ./node_modules -prune -o -name '*.js' -exec node --check {} \\;",
     "test:flip": "node test/test-flip.js",
     "test:balance": "node test/test-wallet-balances.js",
+    "test:deposits": "node test/test-deposits.js",
     "test:idle": "node test/test-idle-pool.js",
     "test:window": "node test/test-screen-window.js",
     "test:score": "node test/test-score-picker.js",

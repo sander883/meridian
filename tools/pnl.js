@@ -8,6 +8,7 @@ import {
   minutesOutOfRange,
 } from "../state.js";
 import { flipInflation } from "../flip.js";
+import { completeDeposits } from "../deposits.js";
 
 // ─── Public-infra PnL engine ───────────────────────────────────
 // Live position value (current liquidity + claimable fees) is read ON-CHAIN
@@ -151,7 +152,7 @@ function mapEntries(map) {
 }
 
 // ─── Build the shaped position object (matches getMyPositions output) ──
-function buildPosition(f, prices, solUsd, meteora, solMode) {
+export function buildPosition(f, prices, solUsd, meteora, solMode) {
   const priceX = f.baseMint ? (prices[f.baseMint] ?? 0) : 0;
 
   const xHuman = safeNum(f.xRaw) / 10 ** f.decX;
@@ -164,8 +165,11 @@ function buildPosition(f, prices, solUsd, meteora, solMode) {
   const claimableUsd = feeXHuman * priceX + feeYHuman * (solUsd ?? 0);
   const claimableSol = solUsd ? claimableUsd / solUsd : feeYHuman;
 
-  const depositsUsd = safeNum(meteora?.allTimeDeposits?.total?.usd);
-  const depositsSol = safeNum(meteora?.allTimeDeposits?.total?.sol);
+  const tracked = getTrackedPosition(f.position);
+  const { sol: depositsSol, usd: depositsUsd } = completeDeposits({
+    sol: safeNum(meteora?.allTimeDeposits?.total?.sol),
+    usd: safeNum(meteora?.allTimeDeposits?.total?.usd),
+  }, tracked);
   const withdrawUsd = safeNum(meteora?.allTimeWithdrawals?.total?.usd);
   const withdrawSol = safeNum(meteora?.allTimeWithdrawals?.total?.sol);
   const claimedUsd = safeNum(meteora?.allTimeFees?.total?.usd);
@@ -174,7 +178,6 @@ function buildPosition(f, prices, solUsd, meteora, solMode) {
   const pnlUsd = balancesUsd + withdrawUsd + claimableUsd + claimedUsd - depositsUsd;
   const pnlSol = balancesSol + withdrawSol + claimableSol + claimedSol - depositsSol;
   // A bid-ask flip re-deposits withdrawn tokens; keep PnL % relative to the original capital.
-  const tracked = getTrackedPosition(f.position);
   const basisUsd = depositsUsd - flipInflation(tracked, depositsUsd, "usd");
   const basisSol = depositsSol - flipInflation(tracked, depositsSol, "sol");
   const pctUsd = basisUsd > 0 ? (pnlUsd / basisUsd) * 100 : 0;

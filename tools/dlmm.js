@@ -30,6 +30,7 @@ import { normalizeMint } from "./wallet.js";
 import { appendDecision } from "../decision-log.js";
 import { getAndClearStagedSignals } from "../signal-tracker.js";
 import { resolveFlipPlan, flipInflation, pendingFlipStage, isBelowRange } from "../flip.js";
+import { completeDeposits } from "../deposits.js";
 import { computePositions, fetchDlmmPnlForPool } from "./pnl.js";
 
 // ─── Lazy SDK loader ───────────────────────────────────────────
@@ -1175,10 +1176,14 @@ export async function flipPosition({ position_address }) {
     // Remember the original capital before the re-deposit inflates Meteora's totals.
     if (!tracked.flip.basis) {
       const history = (await fetchDlmmPnlForPool(tracked.pool, wallet.publicKey.toString()))[position_address];
+      const deposited = completeDeposits({
+        sol: safeNum(history?.allTimeDeposits?.total?.sol),
+        usd: safeNum(history?.allTimeDeposits?.total?.usd),
+      }, tracked);
       updateFlip(position_address, {
         basis: {
-          usd: safeNum(history?.allTimeDeposits?.total?.usd) || null,
-          sol: safeNum(history?.allTimeDeposits?.total?.sol) || tracked.amount_sol || null,
+          usd: deposited.usd || null,
+          sol: deposited.sol || tracked.amount_sol || null,
         },
       });
     }
@@ -1570,7 +1575,11 @@ export async function getMyPositions({ force = false, silent = false, wallet_add
         // from either method — e.g. missing deposits / data outage). Reported-vs-derived
         // divergence is normal noise on volatile pools, so it is logged but NOT gated —
         // gating on it froze all exits (stop-loss/trailing/close) and stranded positions.
-        const pnlPctSuspicious = reportedPnlPct == null && derivedPnlPct == null;
+        const depositsIncomplete = completeDeposits({
+          sol: safeNum(binData?.allTimeDeposits?.total?.sol),
+          usd: safeNum(binData?.allTimeDeposits?.total?.usd),
+        }, tracked).incomplete;
+        const pnlPctSuspicious = depositsIncomplete || (reportedPnlPct == null && derivedPnlPct == null);
         if (pnlPctSuspicious) {
           log("positions_warn", `Unpriceable pnl_pct for ${positionAddress.slice(0, 8)}: no valid reported/derived value this tick — PnL rules paused`);
         } else if (pnlPctDiff != null && pnlPctDiff > (config.management.pnlSanityMaxDiffPct ?? 5)) {

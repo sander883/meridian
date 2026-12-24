@@ -189,7 +189,7 @@ Progress bar format: `[████████░░░░░░░░░░░
 
 ## Wide-Range Deploys and Empty Positions
 
-Ranges over 69 bins are created empty first, then funded in separate transactions. `addLiquidityWithRetry()` (tools/dlmm.js) retries with fresh pool state, only once the previous transaction can no longer land. If funding still fails, `closeEmptyPosition()` reclaims the rent. `closeLeftoverPositions()` (index.js) runs each management cycle and closes untracked positions that are empty on-chain; it never touches funded ones.
+Ranges over 69 bins are created empty first, then funded in separate transactions. `addLiquidityWithRetry()` (tools/dlmm.js) retries with fresh pool state, only once the previous transaction can no longer land. Meteora may index only some of the funding transactions at first; `completeDeposits()` (deposits.js, `npm run test:deposits`) replaces the too-low deposit total with the known SOL amount, otherwise a new position shows false profit. If funding still fails, `closeEmptyPosition()` reclaims the rent. `closeLeftoverPositions()` (index.js) runs each management cycle and closes untracked positions that are empty on-chain; it never touches funded ones.
 
 ---
 

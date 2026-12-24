@@ -176,6 +176,13 @@ export function recordPoolDeploy(poolAddress, deployData) {
     log("pool-memory", `Cooldown set for ${entry.name} until ${cooldownUntil} (low yield close)`);
   }
 
+  // Loop breaker: whatever closed it this fast, do not reopen the same token right away.
+  if (deploy.minutes_held != null && deploy.minutes_held < 5) {
+    const cooldownUntil = setPoolCooldown(entry, 1, "closed within 5 minutes");
+    setBaseMintCooldown(db, entry.base_mint, 1, "closed within 5 minutes");
+    log("pool-memory", `Cooldown set for ${entry.name} until ${cooldownUntil} (closed within 5 minutes: ${deploy.close_reason})`);
+  }
+
   if (deploy.close_reason === "idle pool") {
     const cooldownUntil = setPoolCooldown(entry, 4, "idle pool");
     setBaseMintCooldown(db, entry.base_mint, 4, "idle pool");

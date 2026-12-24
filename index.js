@@ -403,7 +403,7 @@ export async function runManagementCycle({ silent = false } = {}) {
     // confirmation lives in the fast 3s poller below.
     const exitMap = new Map();
     for (const p of positionData) {
-      confirmPeak(p.position, p.pnl_pct, 1);
+      if (!p.pnl_pct_suspicious) confirmPeak(p.position, p.pnl_pct, 1);
       const exit = updatePnlAndCheckExits(p.position, p, exitConfig());
       if (exit) {
         exitMap.set(p.position, exit.reason);
@@ -954,7 +954,7 @@ Summarize the current portfolio health, total fees earned, and performance of al
       if (_screeningBusy) return;
 
       for (const p of result.positions) {
-        confirmPeak(p.position, p.pnl_pct, confirmTicks);
+        if (!p.pnl_pct_suspicious) confirmPeak(p.position, p.pnl_pct, confirmTicks);
 
         // Detect an exit signal this tick (rule-based exits, then deterministic close rules).
         const exit = updatePnlAndCheckExits(p.position, p, exitConfig());
