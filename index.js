@@ -1145,7 +1145,7 @@ function getDeterministicCloseRule(position, managementConfig) {
     position.upper_bin != null &&
     position.active_bin > position.upper_bin + managementConfig.outOfRangeBinsToClose
   ) {
-    return { action: "CLOSE", rule: 3, reason: "pumped far above range" };
+    return { action: "CLOSE", rule: 3, reason: `pumped far above range (${position.active_bin - position.upper_bin} bins above, limit ${managementConfig.outOfRangeBinsToClose})` };
   }
   if (
     position.active_bin != null &&
