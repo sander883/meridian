@@ -7,7 +7,7 @@ import { agentLoop } from "./agent.js";
 import { log } from "./logger.js";
 import { getMyPositions, closePosition, getActiveBin, flipPosition, closeEmptyPosition } from "./tools/dlmm.js";
 import { getWalletBalances } from "./tools/wallet.js";
-import { getTopCandidates, degenScore } from "./tools/screening.js";
+import { getTopCandidates, degenScore, getPoolDetail } from "./tools/screening.js";
 import { formatGmgnCandidateForPrompt } from "./tools/gmgn.js";
 import { config, reloadScreeningThresholds, computeDeployAmount } from "./config.js";
 import { evolveThresholds, getPerformanceSummary } from "./lessons.js";
@@ -27,9 +27,10 @@ import {
 } from "./telegram.js";
 import { generateBriefing } from "./briefing.js";
 import { getLastBriefingDate, setLastBriefingDate, getTrackedPosition, getTrackedPositions, setPositionInstruction, updatePnlAndCheckExits, confirmPeak, registerExitSignal, updateFlip } from "./state.js";
-import { shouldFlip, bounceTouch, hasFlipLeft, flipHoldActive } from "./flip.js";
+import { shouldFlip, bounceTouch, hasFlipLeft, flipHoldActive, dropFromEntryPct } from "./flip.js";
 import { fetchChartIndicatorsForMint } from "./tools/chart-indicators.js";
 import { screeningDelayMs } from "./screen-window.js";
+import { idleCheckDue, isPoolIdle } from "./idle-pool.js";
 import { rankByScore, deployFirstAllowed } from "./score-picker.js";
 import { getActiveStrategy } from "./strategy-library.js";
 import { recordPositionSnapshot, recallForPool, addPoolNote } from "./pool-memory.js";
@@ -323,6 +324,26 @@ async function runDueFlips(due) {
   return flipped;
 }
 
+/** Look up 1h pool volume for positions that could be closed as idle. */
+async function addPoolVolume(positionData) {
+  await Promise.all(positionData.map(async (p) => {
+    const tracked = getTrackedPosition(p.position);
+    const due = idleCheckDue({
+      settings: config.management,
+      ageMinutes: p.age_minutes,
+      dropPct: dropFromEntryPct({ entryBin: tracked?.active_bin_at_deploy, activeBin: p.active_bin, binStep: tracked?.bin_step ?? tracked?.flip?.bin_step }),
+      flipped: !!(tracked?.flip?.flipped_at || tracked?.flip?.bottom_flipped_at),
+    });
+    if (!due) return;
+    try {
+      p.pool_volume_1h = (await getPoolDetail({ pool_address: p.pool, timeframe: "1h" })).volume ?? null;
+      log("cron", `${p.pair}: 1h pool volume $${Math.round(p.pool_volume_1h ?? 0)}`);
+    } catch (e) {
+      log("cron_warn", `${p.pair}: pool volume check failed: ${e.message}`);
+    }
+  }));
+}
+
 /**
  * Close leftovers of a deploy that created the position but never funded it. They hold a
  * position slot and rent. Only untracked positions that are empty on-chain are closed.
@@ -374,6 +395,8 @@ export async function runManagementCycle({ silent = false } = {}) {
       recordPositionSnapshot(p.pool, p);
       return { ...p, recall: recallForPool(p.pool) };
     });
+
+    await addPoolVolume(positionData);
 
     // JS exit checks. Management is the slow cron backstop: raise peak immediately
     // (confirmTicks=1) and act on detected exits directly. Real-time 2-tick
@@ -1139,6 +1162,10 @@ function getDeterministicCloseRule(position, managementConfig) {
     !flipHoldActive(tracked, position.active_bin, managementConfig.flipHoldMinutes)
   ) {
     return { action: "CLOSE", rule: 5, reason: "low yield" };
+  }
+  // pool_volume_1h is only filled in by the management cycle, see addPoolVolume()
+  if (isPoolIdle(position.pool_volume_1h, managementConfig)) {
+    return { action: "CLOSE", rule: 6, reason: "idle pool" };
   }
   return null;
 }

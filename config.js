@@ -89,6 +89,8 @@ export const config = {
     minActiveTvl:      u.minActiveTvl      ?? 0,   // in-range liquidity floor ($), 0 = off
     maxTvl:            u.maxTvl !== undefined ? u.maxTvl : 150_000,
     minVolume:         u.minVolume         ?? 500,
+    minVolume4h:       Number(u.minVolume4h ?? 0),  // volume over the last 4h ($), 0 = off
+    minVolatility:     Number(u.minVolatility ?? 0), // 30m+ volatility floor, 0 = off
     minOrganic:        u.minOrganic        ?? 60,
     minQuoteOrganic:   u.minQuoteOrganic   ?? 60,
     minHolders:        u.minHolders        ?? 500,
@@ -178,6 +180,8 @@ export const config = {
     autoSwapRetryDelayMs:  u.autoSwapRetryDelayMs  ?? 3000, // delay between auto-swap retries
     outOfRangeBinsToClose: u.outOfRangeBinsToClose ?? 10,
     outOfRangeWaitMinutes: u.outOfRangeWaitMinutes ?? 30,
+    idleExitMinutes:       Number(u.idleExitMinutes ?? 0),       // close a still unused position in a dead pool after this long, 0 = off
+    idleExitMinVolume1h:   Number(u.idleExitMinVolume1h ?? 2000), // 1h volume ($) under which a pool counts as dead
     oorCooldownTriggerCount: u.oorCooldownTriggerCount ?? 3,
     oorCooldownHours:       u.oorCooldownHours       ?? 12,
     repeatDeployCooldownEnabled: u.repeatDeployCooldownEnabled ?? true,
@@ -377,6 +381,8 @@ export function reloadScreeningThresholds() {
     if (fresh.maxMcap        != null) s.maxMcap        = fresh.maxMcap;
     if (fresh.minTvl         != null) s.minTvl         = fresh.minTvl;
     if (fresh.minActiveTvl   != null) s.minActiveTvl   = fresh.minActiveTvl;
+    if (fresh.minVolume4h    != null) s.minVolume4h    = Number(fresh.minVolume4h);
+    if (fresh.minVolatility  != null) s.minVolatility  = Number(fresh.minVolatility);
     if (fresh.maxTvl         !== undefined) s.maxTvl   = fresh.maxTvl;
     if (fresh.minVolume      != null) s.minVolume      = fresh.minVolume;
     if (fresh.minBinStep     != null) s.minBinStep     = fresh.minBinStep;

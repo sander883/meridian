@@ -176,6 +176,12 @@ export function recordPoolDeploy(poolAddress, deployData) {
     log("pool-memory", `Cooldown set for ${entry.name} until ${cooldownUntil} (low yield close)`);
   }
 
+  if (deploy.close_reason === "idle pool") {
+    const cooldownUntil = setPoolCooldown(entry, 4, "idle pool");
+    setBaseMintCooldown(db, entry.base_mint, 4, "idle pool");
+    log("pool-memory", `Cooldown set for ${entry.name} until ${cooldownUntil} (idle pool close)`);
+  }
+
   const oorTriggerCount = config.management.oorCooldownTriggerCount ?? 3;
   const oorCooldownHours = config.management.oorCooldownHours ?? 12;
   const recentDeploys = entry.deploys.slice(-oorTriggerCount);

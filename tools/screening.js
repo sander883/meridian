@@ -170,6 +170,7 @@ function getRawPoolScreeningRejectReason(pool, s) {
   if (binStep == null || binStep < s.minBinStep) return `bin_step ${binStep ?? "unknown"} below minBinStep ${s.minBinStep}`;
   if (binStep > s.maxBinStep) return `bin_step ${binStep} above maxBinStep ${s.maxBinStep}`;
   if (!isUsableVolatility(volatility)) return `volatility ${volatility ?? "unknown"} unusable`;
+  if (s.minVolatility > 0 && volatility < s.minVolatility) return `volatility ${volatility} below minVolatility ${s.minVolatility}`;
   if (feeActiveTvlRatio == null || feeActiveTvlRatio < s.minFeeActiveTvlRatio) {
     return `fee/active-TVL ${feeActiveTvlRatio ?? "unknown"} below minFeeActiveTvlRatio ${s.minFeeActiveTvlRatio}`;
   }
@@ -586,6 +587,18 @@ export async function discoverPools({
         return true;
       });
     }
+  }
+
+  if (s.minVolume4h > 0) {
+    // One burst can satisfy the short window; the 4h volume shows whether trading is sustained.
+    const volumes = await Promise.all(pools.map((p) =>
+      fetchPoolDiscoveryDetail({ poolAddress: p.pool, timeframe: "4h" }).then((d) => numeric(d?.volume)).catch(() => null)));
+    pools = pools.filter((p, i) => {
+      p.volume_4h = volumes[i];
+      if (volumes[i] != null && volumes[i] >= s.minVolume4h) return true;
+      filteredExamples.push({ name: p.name, reason: `4h volume ${volumes[i] == null ? "unknown" : Math.round(volumes[i])} below minVolume4h ${s.minVolume4h}` });
+      return false;
+    });
   }
 
   return {

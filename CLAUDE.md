@@ -72,6 +72,7 @@ Sets defined in `agent.js:6-7`. If you add a tool, also add it to the relevant s
 | minTvl / maxTvl | screening | 10k / 150k |
 | minActiveTvl | screening | 0 (off) |
 | minVolume | screening | 500 |
+| minVolume4h / minVolatility | screening | 0 / 0 (off) |
 | minOrganic | screening | 60 |
 | minHolders | screening | 500 |
 | minMcap / maxMcap | screening | 150k / 10M |
@@ -95,6 +96,7 @@ Sets defined in `agent.js:6-7`. If you add a tool, also add it to the relevant s
 | positionSizePct | management | 0.35 |
 | minSolToOpen | management | 0.55 |
 | outOfRangeWaitMinutes | management | 30 |
+| idleExitMinutes / idleExitMinVolume1h | management | 0 (off) / 2000 |
 | managementIntervalMin | schedule | 10 |
 | screeningIntervalMin | schedule | 30 |
 | managementModel / screeningModel / generalModel | llm | openrouter/healer-alpha |
@@ -188,6 +190,12 @@ Progress bar format: `[████████░░░░░░░░░░░
 ## Wide-Range Deploys and Empty Positions
 
 Ranges over 69 bins are created empty first, then funded in separate transactions. `addLiquidityWithRetry()` (tools/dlmm.js) retries with fresh pool state, only once the previous transaction can no longer land. If funding still fails, `closeEmptyPosition()` reclaims the rent. `closeLeftoverPositions()` (index.js) runs each management cycle and closes untracked positions that are empty on-chain; it never touches funded ones.
+
+---
+
+## Dead Pools
+
+`minVolume4h` and `minVolatility` keep burst-then-quiet pools out at screening (missing 4h data rejects). `idleExitMinutes` lets the management cycle close a position whose pool did less than `idleExitMinVolume1h` in the last hour, only while it is unflipped and price is at most 20% below entry. Missing volume never closes. The pool and token then get a 4h cooldown. Rules are in `idle-pool.js`; test with `npm run test:idle`.
 
 ---
 
