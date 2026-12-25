@@ -8,7 +8,7 @@ import { log } from "./logger.js";
 import { getMyPositions, closePosition, getActiveBin, flipPosition, closeEmptyPosition } from "./tools/dlmm.js";
 import { getWalletBalances } from "./tools/wallet.js";
 import { getTopCandidates, degenScore, getPoolDetail } from "./tools/screening.js";
-import { formatGmgnCandidateForPrompt } from "./tools/gmgn.js";
+import { formatGmgnCandidateForPrompt, getGmgnHolderData } from "./tools/gmgn.js";
 import { config, reloadScreeningThresholds, computeDeployAmount } from "./config.js";
 import { evolveThresholds, getPerformanceSummary } from "./lessons.js";
 import { executeTool, registerCronRestarter } from "./tools/executor.js";
@@ -31,6 +31,7 @@ import { shouldFlip, bounceTouch, hasFlipLeft, flipHoldActive, dropFromEntryPct 
 import { fetchChartIndicatorsForMint } from "./tools/chart-indicators.js";
 import { screeningDelayMs } from "./screen-window.js";
 import { idleCheckDue, isPoolIdle } from "./idle-pool.js";
+import { holderSkipReason } from "./wallet-clusters.js";
 import { rankByScore, deployFirstAllowed } from "./score-picker.js";
 import { getActiveStrategy } from "./strategy-library.js";
 import { recordPositionSnapshot, recallForPool, addPoolNote } from "./pool-memory.js";
@@ -1226,6 +1227,22 @@ function getLoneCandidateSkipReason({ pool, sw, n, ti } = {}) {
   return null;
 }
 
+/**
+ * GMGN holder checks, run only for a pool that is about to be deployed.
+ * Returns a reason to refuse, or null. A failed lookup refuses too.
+ */
+async function getHolderSkipReason(pool) {
+  const s = config.screening;
+  if (!(s.maxFreshWalletPct > 0) && !(s.maxHandoutPct > 0)) return null;
+  const mint = pool?.base?.mint || pool?.base_mint;
+  if (!mint) return "holder check: token mint unknown";
+  try {
+    return holderSkipReason(await getGmgnHolderData(mint), s);
+  } catch (error) {
+    return `holder check failed: ${error.message}`;
+  }
+}
+
 function computeBinsBelow(volatility) {
   const parsedVolatility = Number(volatility);
   if (!Number.isFinite(parsedVolatility) || parsedVolatility <= 0) {
@@ -1746,7 +1763,14 @@ async function deployByScore(passing, deployAmount) {
     },
     minScore: config.screening.noLlmMinScore,
   });
-  const { pick, result, blocked, error } = await deployFirstAllowed(eligible, ({ pool }) => deployCandidate(pool, deployAmount));
+  const { pick, result, blocked, error } = await deployFirstAllowed(eligible, async ({ pool }) => {
+    const reason = await getHolderSkipReason(pool);
+    if (reason) {
+      log("screening", `Skipping ${pool.name} — ${reason}`);
+      return { blocked: true, reason };
+    }
+    return deployCandidate(pool, deployAmount);
+  });
 
   const rejectedLines = [...blocked, ...rejected]
     .slice(0, 5)
@@ -1802,7 +1826,7 @@ async function deployLatestCandidate(index) {
       n: narrative.status === "fulfilled" ? narrative.value : null,
       ti: tokenInfo.status === "fulfilled" ? tokenInfo.value?.results?.[0] : null,
     };
-    const skipReason = getLoneCandidateSkipReason(context);
+    const skipReason = getLoneCandidateSkipReason(context) || await getHolderSkipReason(candidate);
     if (skipReason) {
       appendDecision({
         type: "no_deploy",
@@ -2367,6 +2391,8 @@ Commands:
       console.log(`  minTokenFeesSol:      ${s.minTokenFeesSol}`);
       console.log(`  maxBotHoldersPct:     ${s.maxBotHoldersPct}`);
       console.log(`  maxTop10Pct:          ${s.maxTop10Pct}`);
+      console.log(`  maxFreshWalletPct:    ${s.maxFreshWalletPct}`);
+      console.log(`  maxHandoutPct:        ${s.maxHandoutPct} (min ${s.minHandoutWallets} wallets)`);
       console.log(`  timeframe:            ${s.timeframe}`);
       const perf = getPerformanceSummary();
       if (perf) {

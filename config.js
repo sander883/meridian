@@ -107,6 +107,10 @@ export const config = {
     blockPvpSymbols:   u.blockPvpSymbols   ?? false, // hard-filter PVP rivals before the LLM sees them
     maxBotHoldersPct:  u.maxBotHoldersPct  ?? 30,  // max bot holder addresses % (Jupiter audit)
     maxTop10Pct:       u.maxTop10Pct       ?? 60,  // max top 10 holders concentration
+    // GMGN holder checks (wallet-clusters.js), each 0 = off. Need a GMGN API key.
+    maxFreshWalletPct: Number(u.maxFreshWalletPct ?? 0), // max % of supply in fresh wallets
+    maxHandoutPct:     Number(u.maxHandoutPct ?? 0),     // max % sent by one wallet to wallets that never bought
+    minHandoutWallets: Number(u.minHandoutWallets ?? 4), // wallets needed to count as a handout group
     noLlmMinScore: Number(u.noLlmMinScore ?? 50), // llmEnabled=false: lowest Degen Score (0..100) allowed to deploy
     loneCandidateMinDegen: u.loneCandidateMinDegen ?? 50, // degen score that lets a SOLO candidate deploy without a narrative
     allowedLaunchpads: u.allowedLaunchpads ?? [],  // allow-list launchpads, [] = no allow-list
@@ -394,6 +398,9 @@ export function reloadScreeningThresholds() {
     if (fresh.avoidPvpSymbols   !== undefined) s.avoidPvpSymbols = fresh.avoidPvpSymbols;
     if (fresh.blockPvpSymbols   !== undefined) s.blockPvpSymbols = fresh.blockPvpSymbols;
     if (fresh.maxBotHoldersPct  != null) s.maxBotHoldersPct = fresh.maxBotHoldersPct;
+    if (fresh.maxFreshWalletPct != null) s.maxFreshWalletPct = Number(fresh.maxFreshWalletPct);
+    if (fresh.maxHandoutPct     != null) s.maxHandoutPct     = Number(fresh.maxHandoutPct);
+    if (fresh.minHandoutWallets != null) s.minHandoutWallets = Number(fresh.minHandoutWallets);
     if (fresh.allowedLaunchpads !== undefined) s.allowedLaunchpads = fresh.allowedLaunchpads;
     if (fresh.blockedLaunchpads !== undefined) s.blockedLaunchpads = fresh.blockedLaunchpads;
     const minBinsBelow = numericConfig(fresh.minBinsBelow) ?? config.strategy.minBinsBelow;

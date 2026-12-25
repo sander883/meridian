@@ -21,6 +21,7 @@
     "test:balance": "node test/test-wallet-balances.js",
     "test:deposits": "node test/test-deposits.js",
     "test:idle": "node test/test-idle-pool.js",
+    "test:clusters": "node test/test-wallet-clusters.js",
     "test:window": "node test/test-screen-window.js",
     "test:score": "node test/test-score-picker.js",
     "test:screen": "node test/test-screening.js",

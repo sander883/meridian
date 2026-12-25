@@ -25,7 +25,7 @@ async function paceGmgnRequest() {
 
 function getApiKey() {
   const key = config.gmgn?.apiKey || process.env.GMGN_API_KEY;
-  if (!key) throw new Error("GMGN_API_KEY is required when screeningSource=gmgn.");
+  if (!key) throw new Error("GMGN API key is missing.");
   return key;
 }
 
@@ -751,4 +751,21 @@ export async function getGmgnTokenFees(mint) {
     log("gmgn", `token fees lookup failed for ${String(mint).slice(0, 8)}: ${error.message}`);
     return null;
   }
+}
+
+// Top holders plus the share of supply in fresh wallets, for the checks in
+// wallet-clusters.js. Throws when the key is missing or GMGN fails.
+export async function getGmgnHolderData(mint) {
+  const [holdersPayload, infoPayload] = await Promise.all([
+    gmgnFetch("/v1/market/token_top_holders", {
+      params: { chain: "sol", address: mint, limit: 100, order_by: "amount_percentage", direction: "desc" },
+    }),
+    gmgnFetch("/v1/token/info", { params: { chain: "sol", address: mint } }),
+  ]);
+  const info = infoPayload?.data?.data || infoPayload?.data || infoPayload;
+  const freshRate = info?.stat?.fresh_wallet_rate;
+  return {
+    holders: unwrapList(holdersPayload, ["list", "holders", "data"]),
+    freshWalletPct: freshRate == null || freshRate === "" ? null : Number(freshRate) * 100,
+  };
 }

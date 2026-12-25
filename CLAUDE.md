@@ -199,6 +199,12 @@ Ranges over 69 bins are created empty first, then funded in separate transaction
 
 ---
 
+## Holder Checks (GMGN)
+
+`maxFreshWalletPct` and `maxHandoutPct` (with `minHandoutWallets`) refuse a token right before deploy, in `getHolderSkipReason()` (index.js). Both are 0 = off and need a GMGN API key; when one is on and GMGN fails or the key is missing, the deploy is refused. A handout group is holders that received the token from one unnamed wallet and never bought. Holders that also bought are ignored, because trading apps move tokens between a user's own wallets. Rules are in `wallet-clusters.js`; test with `npm run test:clusters`. This is not a bubble map: GMGN's API has no cluster endpoint.
+
+---
+
 ## Race Condition: Double Deploy
 
 `_screeningLastTriggered` in index.js prevents concurrent screener invocations. Management cycle sets this before triggering screener. Also, `deploy_position` safety check uses `force: true` on `getMyPositions()` for a fresh count.
