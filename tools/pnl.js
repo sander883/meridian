@@ -110,7 +110,7 @@ const _meteoraCache = new Map(); // pool -> { at, byPosition, sigByPosition }
 
 // The latest signature is only a backstop: every deposit, withdrawal or claim
 // already changes the position's on-chain stamp, which each poll reads anyway.
-const SIG_CHECK_MS = 30_000;
+const SIG_CHECK_MS = 120_000;
 const _sigCache = new Map(); // position -> { at, sig }
 async function getLatestSig(conn, addr) {
   const cached = _sigCache.get(addr);
