@@ -937,7 +937,7 @@ Summarize the current portfolio health, total fees earned, and performance of al
     if (_screeningBusy && !open.some(hasFlipLeft)) return;
     _pnlPollBusy = true;
     try {
-      const result = await getMyPositions({ force: true, silent: true }).catch(() => null);
+      const result = await getMyPositions({ force: true, silent: true, fast: true }).catch(() => null);
       if (!result?.positions?.length || _managementBusy) return;
 
       const dueFlips = await findDueFlips(result.positions);

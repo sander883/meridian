@@ -282,6 +282,8 @@ export const config = {
     source: nonEmptyString(u.pnlSource, "rpc"), // rpc | meteora (fallback-only)
     pollIntervalSec: Number(u.pnlPollIntervalSec ?? 3),
     depositCacheTtlSec: Number(u.pnlDepositCacheTtlSec ?? 300),
+    // Seconds between full on-chain position scans; in between, known positions are read directly.
+    fullScanSec: Number(u.pnlFullScanSec ?? 300),
     // Consecutive confirming polls required before a peak is raised or an exit fires.
     // At a 3s poll cadence, 2 ticks ≈ 3-6s — filters single-tick noise without the
     // old fixed 15s setTimeout recheck.

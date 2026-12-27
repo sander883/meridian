@@ -3,6 +3,7 @@ import { config } from "../config.js";
 import { log } from "../logger.js";
 import {
   getTrackedPosition,
+  getTrackedPositions,
   markOutOfRange,
   markInRange,
   minutesOutOfRange,
@@ -106,30 +107,41 @@ async function getJupiterPrices(mints) {
 // is a slow 24h pool stat. Cache per pool, refetch when any position's latest
 // signature changes or the TTL lapses.
 const _meteoraCache = new Map(); // pool -> { at, byPosition, sigByPosition }
-let _pollCount = 0;
 
+// The latest signature is only a backstop: every deposit, withdrawal or claim
+// already changes the position's on-chain stamp, which each poll reads anyway.
+const SIG_CHECK_MS = 30_000;
+const _sigCache = new Map(); // position -> { at, sig }
 async function getLatestSig(conn, addr) {
+  const cached = _sigCache.get(addr);
+  if (cached && Date.now() - cached.at < SIG_CHECK_MS) return cached.sig;
   try {
     const sigs = await conn.getSignaturesForAddress(new PublicKey(addr), { limit: 1 });
-    return sigs?.[0]?.signature ?? null;
+    const sig = sigs?.[0]?.signature ?? null;
+    _sigCache.set(addr, { at: Date.now(), sig });
+    return sig;
   } catch {
-    return null;
+    return cached?.sig ?? null;
   }
 }
 
 async function getMeteoraData(conn, walletAddress, flat) {
   const ttlMs = Math.max(0, Number(config.pnl.depositCacheTtlSec ?? 300)) * 1000;
   const positionsByPool = new Map();
+  const stampOf = {};
   for (const f of flat) {
     if (!positionsByPool.has(f.pool)) positionsByPool.set(f.pool, []);
     positionsByPool.get(f.pool).push(f.position);
+    stampOf[f.position] = f.stamp ?? null;
   }
 
   const byPosition = {};
   await Promise.all([...positionsByPool.entries()].map(async ([pool, positionAddrs]) => {
     const cached = _meteoraCache.get(pool);
     const sigByPosition = {};
-    await Promise.all(positionAddrs.map(async (addr) => { sigByPosition[addr] = await getLatestSig(conn, addr); }));
+    await Promise.all(positionAddrs.map(async (addr) => {
+      sigByPosition[addr] = `${stampOf[addr]}|${await getLatestSig(conn, addr)}`;
+    }));
 
     const ageOk = cached && Date.now() - cached.at < ttlMs;
     const sigsMatch = cached && positionAddrs.every((a) => cached.sigByPosition?.[a] === sigByPosition[a]);
@@ -245,45 +257,162 @@ export function buildPosition(f, prices, solUsd, meteora, solMode) {
   };
 }
 
+// ─── Reading positions from chain ───────────────────────────────
+// A full scan (getAllLbPairPositionsByUser) searches every position on the
+// program and is expensive on metered RPCs. It runs when the position list
+// may have changed; between scans each known position is read directly.
+const _known = { wallet: null, at: 0, entries: [] }; // entries: { position, pool, baseMint, decX, decY }
+const _pools = new Map(); // pool -> Promise<DLMM>
+let _pollCount = 0;
+
+function positionStamp(d) {
+  return [d.lastUpdatedAt, d.totalClaimedFeeXAmount, d.totalClaimedFeeYAmount].map((v) => v?.toString?.() ?? "").join(":");
+}
+
+function flatEntry(base, active, d) {
+  return {
+    ...base,
+    active,
+    lower: d.lowerBinId ?? null,
+    upper: d.upperBinId ?? null,
+    xRaw: d.totalXAmount,
+    yRaw: d.totalYAmount,
+    feeXRaw: d.feeX?.toString?.() ?? d.feeX ?? 0,
+    feeYRaw: d.feeY?.toString?.() ?? d.feeY ?? 0,
+    stamp: positionStamp(d),
+  };
+}
+
+async function scanPositions(conn, DLMM, walletAddress) {
+  const map = await DLMM.getAllLbPairPositionsByUser(conn, new PublicKey(walletAddress));
+  const flat = [];
+  for (const [lbPairKey, info] of mapEntries(map)) {
+    const base = {
+      pool: lbPairKey,
+      baseMint: info?.tokenX?.mint?.address?.toString?.() ?? null,
+      decX: info?.tokenX?.mint?.decimals ?? 9,
+      decY: info?.tokenY?.mint?.decimals ?? 9,
+    };
+    for (const p of info?.lbPairPositionsData || []) {
+      flat.push(flatEntry({ position: p.publicKey.toString(), ...base }, info?.lbPair?.activeId ?? null, p.positionData || {}));
+    }
+  }
+  _known.wallet = walletAddress;
+  _known.at = Date.now();
+  _wanted.clear(); // relearned from the next direct read
+  _known.entries = flat.map(({ position, pool, baseMint, decX, decY }) => ({ position, pool, baseMint, decX, decY }));
+  return flat;
+}
+
+function scanDue(walletAddress) {
+  const ttlMs = Math.max(0, Number(config.pnl.fullScanSec ?? 300)) * 1000;
+  if (_known.wallet !== walletAddress || Date.now() - _known.at >= ttlMs) return true;
+  // A position the bot opened since the last scan.
+  const known = new Set(_known.entries.map((e) => e.position));
+  return getTrackedPositions(true).some((p) => !known.has(p.position));
+}
+
+// Connection for direct reads. It remembers which accounts a read asks for and, on
+// the next read, fetches them all in one request and answers from that. Anything
+// not prefetched goes to the RPC as usual, so a miss costs a request, never a wrong value.
+const _wanted = new Set();
+let _prefetched = new Map();
+let _batchConn = null;
+function getBatchConnection(conn) {
+  if (_batchConn) return _batchConn;
+  const lookup = async (keys, fetchMissing) => {
+    const ids = keys.map((k) => k.toBase58());
+    ids.forEach((id) => _wanted.add(id));
+    if (ids.every((id) => _prefetched.has(id))) return ids.map((id) => _prefetched.get(id));
+    return fetchMissing();
+  };
+  _batchConn = new Proxy(conn, {
+    get(target, prop) {
+      if (prop === "getAccountInfo") {
+        return (key) => lookup([key], async () => [await target.getAccountInfo(key)]).then((r) => r[0]);
+      }
+      if (prop === "getMultipleAccountsInfo") {
+        return (keys) => lookup(keys, () => target.getMultipleAccountsInfo(keys));
+      }
+      const value = target[prop];
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return _batchConn;
+}
+
+async function prefetchWanted(conn) {
+  const ids = [..._wanted];
+  const next = new Map();
+  for (let i = 0; i < ids.length; i += 100) {
+    const chunk = ids.slice(i, i + 100);
+    const infos = await conn.getMultipleAccountsInfo(chunk.map((id) => new PublicKey(id)));
+    chunk.forEach((id, n) => next.set(id, infos[n]));
+  }
+  _prefetched = next;
+}
+
+function getPool(conn, DLMM, pool) {
+  if (!_pools.has(pool)) {
+    const created = DLMM.create(getBatchConnection(conn), new PublicKey(pool));
+    created.catch(() => _pools.delete(pool));
+    _pools.set(pool, created);
+  }
+  return _pools.get(pool);
+}
+
+/** Read the known positions directly. Throws when one is gone, so the caller rescans. */
+async function readKnownPositions(conn, DLMM) {
+  const pools = [...new Set(_known.entries.map((e) => e.pool))];
+  const activeByPool = {};
+  const batch = getBatchConnection(conn);
+  const dlmms = await Promise.all(pools.map((pool) => getPool(conn, DLMM, pool)));
+  if (_wanted.size > 0) await prefetchWanted(conn);
+  await Promise.all(pools.map(async (pool, i) => {
+    const dlmm = dlmms[i];
+    const info = await batch.getAccountInfo(new PublicKey(pool));
+    if (!info) throw new Error(`pool ${pool} not found`);
+    dlmm.lbPair = dlmm.program.coder.accounts.decode("lbPair", info.data);
+    activeByPool[pool] = dlmm.lbPair.activeId;
+  }));
+  try {
+    return await Promise.all(_known.entries.map(async (e) => {
+      const dlmm = await getPool(conn, DLMM, e.pool);
+      const p = await dlmm.getPosition(new PublicKey(e.position));
+      return flatEntry(e, activeByPool[e.pool], p.positionData || {});
+    }));
+  } finally {
+    _prefetched = new Map(); // never answer a later read from this one's data
+  }
+}
+
+// fast = the PnL poller. Every other caller gets a full scan, so a position the bot
+// does not know about (a deploy that landed but was not recorded) is never missed.
+async function loadFlatPositions(conn, DLMM, walletAddress, fast) {
+  if (fast && !scanDue(walletAddress)) {
+    if (_known.entries.length === 0) return [];
+    try {
+      return await readKnownPositions(conn, DLMM);
+    } catch (error) {
+      log("pnl_tick", `direct read failed (${error.message}) — rescanning`);
+    }
+  }
+  return scanPositions(conn, DLMM, walletAddress);
+}
+
 // ─── Main entry: compute positions from public infra ────────────
 // Returns the same shape as getMyPositions, or throws so the caller can
 // fall back to the Meteora-API path.
-export async function computePositions(walletAddress) {
+export async function computePositions(walletAddress, { fast = false } = {}) {
   const solMode = !!config.management?.solMode;
   const SOL_MINT = config.tokens.SOL;
   const conn = getPnlConnection();
   const DLMM = await loadDlmmSdk();
 
-  const map = await DLMM.getAllLbPairPositionsByUser(conn, new PublicKey(walletAddress));
+  const flat = await loadFlatPositions(conn, DLMM, walletAddress, fast);
   _pollCount++;
   if (_pollCount % 20 === 1) {
-    const n = [...mapEntries(map)].reduce((s, [, i]) => s + (i?.lbPairPositionsData?.length ?? 0), 0);
-    log("pnl_tick", `poller alive — ${n} position(s) tracked (tick #${_pollCount})`);
-  }
-
-  const flat = [];
-  for (const [lbPairKey, info] of mapEntries(map)) {
-    const decX = info?.tokenX?.mint?.decimals ?? 9;
-    const decY = info?.tokenY?.mint?.decimals ?? 9;
-    const baseMint = info?.tokenX?.mint?.address?.toString?.() ?? null;
-    const active = info?.lbPair?.activeId ?? null;
-    for (const p of info?.lbPairPositionsData || []) {
-      const d = p.positionData || {};
-      flat.push({
-        position: p.publicKey.toString(),
-        pool: lbPairKey,
-        baseMint,
-        decX,
-        decY,
-        active,
-        lower: d.lowerBinId ?? null,
-        upper: d.upperBinId ?? null,
-        xRaw: d.totalXAmount,
-        yRaw: d.totalYAmount,
-        feeXRaw: d.feeX?.toString?.() ?? d.feeX ?? 0,
-        feeYRaw: d.feeY?.toString?.() ?? d.feeY ?? 0,
-      });
-    }
+    log("pnl_tick", `poller alive — ${flat.length} position(s) tracked (tick #${_pollCount})`);
   }
 
   if (flat.length === 0) {

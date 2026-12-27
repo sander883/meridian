@@ -1477,7 +1477,7 @@ async function fetchRawOpenPositionsFromMeridian({ walletAddress, agentId }) {
 }
 
 // ─── Get My Positions ──────────────────────────────────────────
-export async function getMyPositions({ force = false, silent = false, wallet_address = null } = {}) {
+export async function getMyPositions({ force = false, silent = false, fast = false, wallet_address = null } = {}) {
   let walletOverride = null;
   try {
     walletOverride = wallet_address ? new PublicKey(wallet_address).toString() : null;
@@ -1505,7 +1505,7 @@ export async function getMyPositions({ force = false, silent = false, wallet_add
     if (config.pnl.source === "rpc") {
       try {
         if (!silent) log("positions", `Computing PnL from RPC (${config.pnl.rpcUrl})...`);
-        const rpcResult = await computePositions(walletAddress);
+        const rpcResult = await computePositions(walletAddress, { fast });
         if (useLocalWallet) {
           syncOpenPositions(rpcResult.positions.map((p) => p.position));
           _positionsCache = rpcResult;
