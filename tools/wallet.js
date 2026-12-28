@@ -69,6 +69,20 @@ function getHeliusKey() {
   }
 }
 
+/**
+ * SOL balance only, from one plain RPC read. Use it for "is there enough SOL to deploy" checks
+ * that run often: getWalletBalances() costs 100 Helius credits per call.
+ * Returns null when the balance could not be read.
+ */
+export async function getSolBalance() {
+  try {
+    return (await getConnection().getBalance(getWallet().publicKey)) / LAMPORTS_PER_SOL;
+  } catch (error) {
+    log("wallet_warn", `Could not read SOL balance: ${error.message}`);
+    return null;
+  }
+}
+
 /** Balances straight from the RPC node, priced by Jupiter. Prices are null when unavailable. */
 async function getBalancesFromRpc(walletAddress) {
   const connection = getConnection();

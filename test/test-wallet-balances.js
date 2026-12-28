@@ -36,7 +36,7 @@ Connection.prototype.getParsedTokenAccountsByOwner = async (_owner, { programId 
   return { value: [{ account: { data: { parsed: { info: { mint: MINT, tokenAmount: { uiAmountString: "5000" } } } } } }] };
 };
 
-const { getWalletBalances } = await import("../tools/wallet.js");
+const { getWalletBalances, getSolBalance } = await import("../tools/wallet.js");
 // Set after import: config.js may load a local .env / user-config.json.
 process.env.WALLET_PRIVATE_KEY = bs58.encode(wallet.secretKey);
 process.env.RPC_URL = "https://mainnet.helius-rpc.com/?api-key=K1";
@@ -65,6 +65,15 @@ process.env.RPC_URL = "https://rpc.example.com/";
 r = await getWalletBalances();
 assert.equal(r.sol, 0.3, "works without any Helius key");
 assert.equal(heliusCalls.length, 0);
+
+// SOL-only read: plain RPC, never the 100-credit Helius wallet API
+process.env.RPC_URL = "https://mainnet.helius-rpc.com/?api-key=K1";
+mode = "ok";
+heliusCalls.length = 0;
+assert.equal(await getSolBalance(), 0.3);
+assert.equal(heliusCalls.length, 0, "no Helius wallet API call");
+mode = "alldown";
+assert.equal(await getSolBalance(), null, "a failed read is null, not zero");
 
 mode = "alldown";
 r = await getWalletBalances();
