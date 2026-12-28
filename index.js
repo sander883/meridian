@@ -40,6 +40,7 @@ import { stageSignals } from "./signal-tracker.js";
 import { getWeightsSummary } from "./signal-weights.js";
 import { bootstrapHiveMind, ensureAgentId, getHiveMindPullMode, isHiveMindEnabled, pullHiveMindLessons, pullHiveMindPresets, registerHiveMindAgent, startHiveMindBackgroundSync } from "./hivemind.js";
 import { appendDecision } from "./decision-log.js";
+import { onRpcSwitch } from "./rpc.js";
 
 import { REPO_ROOT, repoPath } from "./repo-root.js";
 
@@ -881,6 +882,10 @@ IMPORTANT:
   }
   return screenReport;
 }
+
+onRpcSwitch(({ from, to, reason }) => {
+  sendMessage(`⚠️ RPC ${from}: ${reason}\nSwitched to backup RPC ${to}`).catch(() => {});
+});
 
 export function startCronJobs() {
   stopCronJobs(); // stop any running tasks before (re)starting

@@ -142,6 +142,7 @@ All fields are optional — defaults shown. Edit `user-config.json`.
 |---|---|---|
 | `walletKey` | — | Base58-encoded private key of the trading wallet |
 | `rpcUrl` | — | Solana RPC endpoint URL |
+| `rpcFallbackUrls` | `[]` | Backup RPC URLs, tried in order when the current one is out of quota, rejects the key or is unreachable |
 | `dryRun` | `true` | Simulate all transactions without submitting |
 | `deployAmountSol` | `0.5` | SOL to deploy per new position |
 | `maxPositions` | `3` | Maximum concurrent open positions |

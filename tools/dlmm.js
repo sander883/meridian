@@ -32,6 +32,7 @@ import { getAndClearStagedSignals } from "../signal-tracker.js";
 import { resolveFlipPlan, flipInflation, pendingFlipStage, isBelowRange } from "../flip.js";
 import { completeDeposits } from "../deposits.js";
 import { computePositions, fetchDlmmPnlForPool } from "./pnl.js";
+import { getRpcConnection } from "../rpc.js";
 
 // ─── Lazy SDK loader ───────────────────────────────────────────
 // @meteora-ag/dlmm → @coral-xyz/anchor uses CJS directory imports
@@ -88,14 +89,10 @@ const FLIP_MAX_ACTIVE_BIN_SLIPPAGE = 3;
 // ─── Lazy wallet/connection init ──────────────────────────────
 // Avoids crashing on import when WALLET_PRIVATE_KEY is not yet set
 // (e.g. during screening-only tests).
-let _connection = null;
 let _wallet = null;
 
 function getConnection() {
-  if (!_connection) {
-    _connection = new Connection(process.env.RPC_URL, "confirmed");
-  }
-  return _connection;
+  return getRpcConnection();
 }
 
 function getWallet() {

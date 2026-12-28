@@ -40,6 +40,7 @@ const strategyDefaultBinsBelow = Math.max(
 
 // Apply wallet/RPC from user-config if not already in env
 if (u.rpcUrl)    process.env.RPC_URL            ||= u.rpcUrl;
+if (Array.isArray(u.rpcFallbackUrls) && u.rpcFallbackUrls.length) process.env.RPC_FALLBACK_URLS ||= u.rpcFallbackUrls.join(",");
 if (u.walletKey) process.env.WALLET_PRIVATE_KEY ||= u.walletKey;
 if (u.llmModel)  process.env.LLM_MODEL          ||= u.llmModel;
 if (u.llmBaseUrl) process.env.LLM_BASE_URL      ||= u.llmBaseUrl;

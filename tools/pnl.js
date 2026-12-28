@@ -1,6 +1,7 @@
 import { Connection, PublicKey } from "@solana/web3.js";
 import { config } from "../config.js";
 import { log } from "../logger.js";
+import { createFailoverConnection } from "../rpc.js";
 import {
   getTrackedPosition,
   getTrackedPositions,
@@ -35,7 +36,7 @@ async function loadDlmmSdk() {
 let _pnlConnection = null;
 export function getPnlConnection() {
   if (!_pnlConnection) {
-    _pnlConnection = new Connection(config.pnl.rpcUrl, "confirmed");
+    _pnlConnection = createFailoverConnection(config.pnl.rpcUrl);
   }
   return _pnlConnection;
 }
