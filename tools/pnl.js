@@ -125,6 +125,34 @@ async function getLatestSig(conn, addr) {
   }
 }
 
+// ─── Settling window ────────────────────────────────────────────
+// Any transaction on a position (a flip, or the owner adding/withdrawing by hand)
+// reaches Meteora's deposit and withdrawal totals one record at a time. Between
+// records PnL is wrong: a withdrawal without its re-deposit reads as a big profit.
+// So after a position's on-chain stamp or its recorded totals change, its PnL is
+// flagged suspicious for a while and the totals are refetched often.
+const SETTLING_REFETCH_MS = 10_000;
+const _lastStamp = new Map();   // position -> on-chain stamp
+const _lastTotals = new Map();  // position -> "deposits|withdrawals"
+const _changedAt = new Map();   // position -> ms
+
+function settleMs() {
+  return Math.max(0, Number(config.pnl.settleSec ?? 180)) * 1000;
+}
+function noteChange(map, position, value, what) {
+  if (value == null) return;
+  const prev = map.get(position);
+  map.set(position, value);
+  if (prev != null && prev !== value) {
+    if (!isSettling(position)) log("pnl_warn", `${position.slice(0, 8)} ${what} changed — PnL exits paused for ${settleMs() / 1000}s while Meteora's records settle`);
+    _changedAt.set(position, Date.now());
+  }
+}
+export function isSettling(position) {
+  const at = _changedAt.get(position);
+  return at != null && Date.now() - at < settleMs();
+}
+
 async function getMeteoraData(conn, walletAddress, flat) {
   const ttlMs = Math.max(0, Number(config.pnl.depositCacheTtlSec ?? 300)) * 1000;
   const positionsByPool = new Map();
@@ -133,6 +161,7 @@ async function getMeteoraData(conn, walletAddress, flat) {
     if (!positionsByPool.has(f.pool)) positionsByPool.set(f.pool, []);
     positionsByPool.get(f.pool).push(f.position);
     stampOf[f.position] = f.stamp ?? null;
+    noteChange(_lastStamp, f.position, f.stamp ?? null, "position");
   }
 
   const byPosition = {};
@@ -143,7 +172,8 @@ async function getMeteoraData(conn, walletAddress, flat) {
       sigByPosition[addr] = `${stampOf[addr]}|${await getLatestSig(conn, addr)}`;
     }));
 
-    const ageOk = cached && Date.now() - cached.at < ttlMs;
+    const poolTtlMs = positionAddrs.some(isSettling) ? Math.min(ttlMs, SETTLING_REFETCH_MS) : ttlMs;
+    const ageOk = cached && Date.now() - cached.at < poolTtlMs;
     const sigsMatch = cached && positionAddrs.every((a) => cached.sigByPosition?.[a] === sigByPosition[a]);
 
     let data;
@@ -152,6 +182,10 @@ async function getMeteoraData(conn, walletAddress, flat) {
     } else {
       data = await fetchDlmmPnlForPool(pool, walletAddress);
       _meteoraCache.set(pool, { at: Date.now(), byPosition: data, sigByPosition });
+      for (const addr of positionAddrs) {
+        const m = data[addr];
+        if (m) noteChange(_lastTotals, addr, `${m.allTimeDeposits?.total?.sol}|${m.allTimeWithdrawals?.total?.sol}`, "deposit/withdrawal record");
+      }
     }
     for (const addr of positionAddrs) byPosition[addr] = data[addr] || null;
   }));
@@ -212,8 +246,9 @@ export function buildPosition(f, prices, solUsd, meteora, solMode) {
   const holdsTokenX = xHuman > 0 || feeXHuman > 0;
   const priceMissing = !(solUsd > 0) || (holdsTokenX && !!f.baseMint && !(priceX > 0));
   const depositsMissing = (solMode ? depositsSol : depositsUsd) <= 0;
-  const pnlPctSuspicious = priceMissing || depositsMissing;
-  if (pnlPctSuspicious) {
+  const settling = isSettling(f.position);
+  const pnlPctSuspicious = priceMissing || depositsMissing || settling;
+  if (priceMissing || depositsMissing) {
     log("pnl_warn", `${f.position.slice(0, 8)} suspicious tick — priceMissing=${priceMissing} depositsMissing=${depositsMissing} (solUsd=${solUsd}, priceX=${priceX})`);
   }
 

@@ -284,6 +284,8 @@ export const config = {
     depositCacheTtlSec: Number(u.pnlDepositCacheTtlSec ?? 300),
     // Seconds between full on-chain position scans; in between, known positions are read directly.
     fullScanSec: Number(u.pnlFullScanSec ?? 300),
+    // After a transaction on a position, PnL exits wait this long for Meteora's records to settle.
+    settleSec: Number(u.pnlSettleSec ?? 180),
     // Consecutive confirming polls required before a peak is raised or an exit fires.
     // At a 3s poll cadence, 2 ticks ≈ 3-6s — filters single-tick noise without the
     // old fixed 15s setTimeout recheck.
